@@ -192,7 +192,7 @@ Función: `calculateAverageKwhRate()`
 | Evolución 12 meses / comparativo | `buildMonthlyExpenseBreakdown12()` |
 | Gasto por día (7 días) | `buildDailyExpenseLast7Days()` |
 | Eficiencia y Costos (panel) | `calculateEfficiencyAndCosts()` |
-| Rendimiento histórico (Reportes) | `buildEfficiencySeries()` → 3 series: Km/L Gasolina, Km/kWh eléctrico estimado, Km/L global |
+| Rendimiento histórico (Reportes) | `buildEfficiencySeries()` → 3 series: Km/L Gasolina, Km/kWh eléctrico (real), Km/L acumulado (gasolina) |
 | IEH (Dashboard) | `calculateIndiceEficienciaHibrida()` |
 
 ---
@@ -209,29 +209,43 @@ km recorridos entre recargas consecutivas ÷ litros cargados en la recarga
 - Función: `buildFuelEfficiencyHistory()`
 - Etiqueta en gráfica: **Km/L Gasolina**
 
-### Km/kWh eléctrico estimado
+### Km/kWh eléctrico (datos reales)
 ```
-km EV estimados ÷ kWh cargados
+km EV reales ÷ kWh cargados
 ```
-- Por cada carga EV con `kwhCargados > 0`.
-- `kmEvObtenidos` se usa si está registrado; si no, se estima como:
+- Por cada carga EV que cumpla la regla única de confiabilidad: `isKmEvRealConfiable()`.
+- Regla exacta:
   ```
-  km EV estimados = kWh cargados × rendimientoKmKwh (configurable, default 6.2)
+  kwhCargados > 0
+  && kmEvObtenidos > 0
+  && kmEvOrigen === "real"
+  && kwhOrigen !== "derivado"
   ```
-- El resultado siempre es ≈ `rendimientoKmKwh` (6.2 km/kWh) cuando no hay km EV reales.
-- **Aunque sea estimado, se muestra en la gráfica.**
+- Si una carga no cumple la regla, **no genera punto** en la serie: no se fabrican estimaciones ni aparece una línea plana de 6.2.
 - Función: `buildEvEfficiencyHistory()`
-- Etiqueta en gráfica: **Km/kWh eléctrico estimado**
+- Etiqueta en gráfica: **Km/kWh eléctrico**
 
-### Km/L global
+#### Procedencia de los datos EV
+
+| Campo | Valor | Significado |
+|---|---|---|
+| `kmEvOrigen` | `"real"` | Km EV capturados por el usuario (campo "Km EV recorridos") |
+| `kmEvOrigen` | `"estimado"` | Sin km EV capturados (km = 0; no participa) |
+| `kmEvOrigen` | `"legacy-desconocido"` | Entradas existentes sin evidencia de procedencia; **no participan** |
+| `kwhOrigen` | `"estimado"` | kWh calculado con % de batería × capacidad (formulario) |
+| `kwhOrigen` | `"derivado"` | kWh derivado de distancia con constante de referencia (recargas EV legacy); **excluido** (circularidad: distancia/(distancia/const) = const) |
+| `kwhOrigen` | `"real"` | kWh medido directamente (no se usa hoy) |
+
+La misma regla `isKmEvRealConfiable()` rige el componente eléctrico del IEH (`evScore`) vía `calculateEvKmPerKwh()` y `buildEvEfficiencyHistory()`. Los datos `estimado` o `legacy-desconocido` **no** alimentan el rendimiento km/kWh histórico ni el IEH.
+
+### Km/L acumulado (gasolina)
 ```
 km totales acumulados (desde la primera recarga) ÷ litros totales acumulados
 ```
-- Promedio acumulado progresivo: cada punto representa el rendimiento global desde el inicio hasta esa recarga.
-- Esta línea tiende a estabilizarse conforme aumentan los datos.
+- Promedio acumulado progresivo de gasolina: cada punto representa el rendimiento de gasolina desde el inicio hasta esa recarga.
+- Utiliza exclusivamente kilómetros y litros de gasolina. **No** incluye electricidad ni usa equivalencias litros↔kWh.
 - Función: `buildGlobalFuelEfficiencyHistory()`
-- Etiqueta en gráfica: **Km/L global**
-- Tooltip: *"Km totales recorridos por litro de gasolina, considerando apoyo eléctrico."*
+- Etiqueta en gráfica: **Km/L acumulado (gasolina)**
 
 ### Dataset unificado
 Las 3 series se fusionan en un solo `chartData[]` con la estructura:
@@ -241,7 +255,7 @@ Las 3 series se fusionan en un solo `chartData[]` con la estructura:
 Cada índice `i` del array representa el i-ésimo punto de cada serie. Si una serie tiene menos puntos que otra, sus valores son `null` para los índices faltantes.
 Función: `buildEfficiencyChartData()` → usada internamente por `buildEfficiencySeries()`.
 
-**Importante:** El km/kWh puede ser estimado si no hay km EV reales registrados. Esto es intencional para proporcionar visibilidad del rendimiento eléctrico aunque sea aproximado.
+**Importante:** La serie eléctrica solo muestra km/kWh con datos **confiables** (km EV reales + kWh no derivado). El valor `DEFAULT_RENDIMIENTO_KM_KWH` (6.2) se conserva únicamente como referencia para estimaciones explícitas y **no fabrica puntos históricos**. Los datos legacy sin procedencia se tratan como `legacy-desconocido` y se excluyen del rendimiento histórico.
 
 ---
 

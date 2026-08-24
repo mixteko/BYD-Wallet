@@ -17,6 +17,10 @@ export type ElectricChargeRow = GastoRow & {
   kmEvObtenidos?: number;
   /** Ubicación/tipo: Casa, Pública, Electrolinera, etc. */
   tipoCarga?: string | null;
+  /** Procedencia del km EV: real (capturado), estimado, o legacy sin evidencia. */
+  kmEvOrigen?: "real" | "estimado" | "legacy-desconocido";
+  /** Procedencia del kWh: real (medido), estimado (%×capacidad), o derivado (distancia/constante). */
+  kwhOrigen?: "real" | "estimado" | "derivado";
 };
 
 export type ElectricCostSource = "combinado" | "centro_energia" | "cargas_ev";
@@ -660,8 +664,27 @@ export function calculateFuelKmPerLiter(fuelRows: FuelRow[]): number | null {
   return Math.round((totalKm / totalLitros) * 100) / 100;
 }
 
+/**
+ * ¿Rendimiento eléctrico CONFIABLE para métricas históricas (serie km/kWh e IEH)?
+ * Requiere km EV REALES y kWh NO derivado (evita circularidad: distancia/(distancia/const) = const).
+ * Datos sin procedencia (legacy) → no confiables.
+ */
+export function isKmEvRealConfiable(c: {
+  kwhCargados: number;
+  kmEvObtenidos?: number | null;
+  kmEvOrigen?: string | null;
+  kwhOrigen?: string | null;
+}): boolean {
+  return (
+    c.kwhCargados > 0 &&
+    (c.kmEvObtenidos ?? 0) > 0 &&
+    c.kmEvOrigen === "real" &&
+    c.kwhOrigen !== "derivado"
+  );
+}
+
 export function calculateEvKmPerKwh(charges: ElectricChargeRow[]): number | null {
-  const valid = charges.filter((c) => c.kwhCargados > 0 && (c.kmEvObtenidos ?? 0) > 0);
+  const valid = charges.filter(isKmEvRealConfiable);
   if (valid.length === 0) return null;
   const totalKm = valid.reduce((s, c) => s + (c.kmEvObtenidos ?? 0), 0);
   const totalKwh = valid.reduce((s, c) => s + c.kwhCargados, 0);
@@ -669,13 +692,15 @@ export function calculateEvKmPerKwh(charges: ElectricChargeRow[]): number | null
   return roundMoney(totalKm / totalKwh);
 }
 
-/** % de km recorridos atribuidos a modo EV (km EV ÷ km totales). */
+/** % de km recorridos atribuidos a modo EV (km EV ÷ km totales), solo con km EV confiables. */
 export function calculatePctKmEv(
   kmRecorridos: number,
   charges: ElectricChargeRow[],
 ): number | null {
   if (kmRecorridos <= 0) return null;
-  const kmEv = charges.reduce((s, c) => s + Math.max(0, c.kmEvObtenidos ?? 0), 0);
+  const kmEv = charges
+    .filter(isKmEvRealConfiable)
+    .reduce((s, c) => s + Math.max(0, c.kmEvObtenidos ?? 0), 0);
   if (kmEv <= 0) return 0;
   return Math.min(100, roundMoney((kmEv / kmRecorridos) * 100));
 }
@@ -988,36 +1013,26 @@ export function buildFuelEfficiencyHistory(fuelRows: FuelRow[]): RefillEfficienc
   return points;
 }
 
-/** Rendimiento km/kWh por defecto del vehículo cuando no hay km EV registrados. */
+/** Valor de referencia km/kWh para estimaciones explícitas. NO fabrica puntos de rendimiento histórico. */
 export const DEFAULT_RENDIMIENTO_KM_KWH = 6.2;
 
-/** km/kWh por carga EV: km EV obtenidos (o estimados) / kWh cargados. */
-export function buildEvEfficiencyHistory(
-  charges: ElectricChargeRow[],
-  rendimientoKmKwh?: number,
-): ChargeEfficiencyPoint[] {
-  const rendimiento =
-    rendimientoKmKwh != null && rendimientoKmKwh > 0
-      ? rendimientoKmKwh
-      : DEFAULT_RENDIMIENTO_KM_KWH;
-
+/**
+ * km/kWh por carga EV con procedencia CONFIABLE (isKmEvRealConfiable):
+ * km EV reales + kWh no derivado. No fabrica puntos: si no hay datos
+ * confiables, la serie es vacía y la UI lo comunica.
+ */
+export function buildEvEfficiencyHistory(charges: ElectricChargeRow[]): ChargeEfficiencyPoint[] {
   return [...charges]
-    .filter((c) => c.kwhCargados > 0)
+    .filter(isKmEvRealConfiable)
     .sort((a, b) => {
       const da = normalizeDate(a.fecha)?.getTime() ?? 0;
       const db = normalizeDate(b.fecha)?.getTime() ?? 0;
       return da - db;
     })
-    .map((c, i) => {
-      let kmEv = c.kmEvObtenidos ?? 0;
-      if (kmEv <= 0) {
-        kmEv = Math.round(c.kwhCargados * rendimiento);
-      }
-      return {
-        label: `#${i + 1}`,
-        kmKwh: Math.round((kmEv / c.kwhCargados) * 100) / 100,
-      };
-    });
+    .map((c, i) => ({
+      label: `#${i + 1}`,
+      kmKwh: Math.round(((c.kmEvObtenidos ?? 0) / c.kwhCargados) * 100) / 100,
+    }));
 }
 
 export type EfficiencySeriesPoint = {
@@ -1049,14 +1064,13 @@ function buildEfficiencyChartData(
   }));
 }
 
-/** Series de rendimiento histórico: gasolina + eléctrico + global. */
+/** Series de rendimiento histórico: gasolina + eléctrico (real) + global. */
 export function buildEfficiencySeries(
   fuelRows: FuelRow[],
   electricCharges: ElectricChargeRow[],
-  rendimientoKmKwh?: number,
 ): EfficiencySeriesResult {
   const gasolineSeries = buildFuelEfficiencyHistory(fuelRows);
-  const electricSeries = buildEvEfficiencyHistory(electricCharges, rendimientoKmKwh);
+  const electricSeries = buildEvEfficiencyHistory(electricCharges);
   const globalSeries = buildGlobalFuelEfficiencyHistory(fuelRows);
   return {
     gasolineSeries,

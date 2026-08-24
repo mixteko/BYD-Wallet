@@ -24,6 +24,8 @@ import {
   buildDailyExpenseLast7Days,
   buildEfficiencySeries,
   calculateElectricCostForPeriod,
+  calculateElectricKwhForPeriod,
+  periodosSeTraslapan,
   formatCostoPorKm,
   formatTarifaKwh,
   getCentroEnergiaCostos,
@@ -729,20 +731,29 @@ async function fetchPeriodosElectricosFromSupabase(): Promise<PeriodoElectricoRo
   return periodos;
 }
 
-
-async function insertPeriodoElectrico(row: Omit<PeriodoElectricoRow, "id" | "created_at" | "costo_kwh_mxn">): Promise<boolean> {
+async function insertPeriodoElectrico(
+  row: Omit<PeriodoElectricoRow, "id" | "created_at" | "costo_kwh_mxn">,
+): Promise<{ ok: boolean; error: string | null }> {
   const sb = getSupabaseClient();
-  if (!sb) return false;
+  if (!sb) return { ok: false, error: "Cliente Supabase no disponible. Verifica .env.local" };
 
-  // Check for overlapping periods
-  const { data: existing } = await sb
+  // Validación de traslapes con intersección ESTRICTA: permite periodos contiguos
+  // (inicio del nuevo == fin del anterior), rechaza traslapes reales y contenidos.
+  const { data: existing, error: fetchError } = await sb
     .from("periodos_electricos")
     .select("id, fecha_inicio, fecha_fin");
+  if (fetchError) {
+    console.error("[BYD Wallet] Error al leer periodos para validar traslape:", fetchError.message);
+    return { ok: false, error: `No se pudo validar traslapes: ${fetchError.message}` };
+  }
   if (existing) {
     for (const p of existing as { id: number; fecha_inicio: string; fecha_fin: string }[]) {
-      if (row.fecha_inicio <= p.fecha_fin && row.fecha_fin >= p.fecha_inicio) {
+      if (periodosSeTraslapan(row.fecha_inicio, row.fecha_fin, p.fecha_inicio, p.fecha_fin)) {
         console.error("[BYD Wallet] Traslape detectado con periodo id:", p.id, p.fecha_inicio, "-", p.fecha_fin);
-        return false;
+        return {
+          ok: false,
+          error: `El periodo se traslapa con el recibo existente (${p.fecha_inicio} → ${p.fecha_fin}). Revisa las fechas.`,
+        };
       }
     }
   }
@@ -750,28 +761,42 @@ async function insertPeriodoElectrico(row: Omit<PeriodoElectricoRow, "id" | "cre
   const { error } = await sb.from("periodos_electricos").insert(row as never);
   if (error) {
     console.error("[BYD Wallet] Error al insertar periodo eléctrico:", error.message);
-    return false;
+    const msg =
+      error.code === "23505"
+        ? "Ya existe un recibo con esas mismas fechas (duplicado)."
+        : error.code === "42501" || error.message.toLowerCase().includes("row-level security")
+          ? "Supabase bloqueó el INSERT por RLS en periodos_electricos."
+          : `No se pudo guardar el recibo: ${error.message}`;
+    return { ok: false, error: msg };
   }
-  return true;
+  return { ok: true, error: null };
 }
 
 async function updatePeriodoElectrico(
   id: number,
-  row: Omit<PeriodoElectricoRow, "id" | "created_at" | "costo_kwh_mxn">
-): Promise<boolean> {
+  row: Omit<PeriodoElectricoRow, "id" | "created_at" | "costo_kwh_mxn">,
+): Promise<{ ok: boolean; error: string | null }> {
   const sb = getSupabaseClient();
-  if (!sb) return false;
+  if (!sb) return { ok: false, error: "Cliente Supabase no disponible. Verifica .env.local" };
 
-  // Check for overlapping periods (exclude self)
-  const { data: existing } = await sb
+  // Validación de traslapes con intersección ESTRICTA (excluye el propio periodo):
+  // permite contiguos (inicio == fin del anterior), rechaza traslapes reales.
+  const { data: existing, error: fetchError } = await sb
     .from("periodos_electricos")
     .select("id, fecha_inicio, fecha_fin")
     .neq("id", id);
+  if (fetchError) {
+    console.error("[BYD Wallet] Error al leer periodos para validar traslape:", fetchError.message);
+    return { ok: false, error: `No se pudo validar traslapes: ${fetchError.message}` };
+  }
   if (existing) {
     for (const p of existing as { id: number; fecha_inicio: string; fecha_fin: string }[]) {
-      if (row.fecha_inicio <= p.fecha_fin && row.fecha_fin >= p.fecha_inicio) {
+      if (periodosSeTraslapan(row.fecha_inicio, row.fecha_fin, p.fecha_inicio, p.fecha_fin)) {
         console.error("[BYD Wallet] Traslape detectado con periodo id:", p.id, p.fecha_inicio, "-", p.fecha_fin);
-        return false;
+        return {
+          ok: false,
+          error: `El periodo se traslapa con el recibo existente (${p.fecha_inicio} → ${p.fecha_fin}). Revisa las fechas.`,
+        };
       }
     }
   }
@@ -780,23 +805,51 @@ async function updatePeriodoElectrico(
   const { error } = await sb.from("periodos_electricos").update(row as never).eq("id", id);
   if (error) {
     console.error("[BYD Wallet] Error al actualizar periodo eléctrico:", { id, payload: row, error: error.message });
-    return false;
+    const msg =
+      error.code === "23505"
+        ? "Ya existe un recibo con esas mismas fechas (duplicado)."
+        : error.code === "42501" || error.message.toLowerCase().includes("row-level security")
+          ? "Supabase bloqueó el UPDATE por RLS en periodos_electricos."
+          : `No se pudo actualizar el recibo: ${error.message}`;
+    return { ok: false, error: msg };
   }
   console.log("[BYD Wallet] Periodo eléctrico actualizado correctamente (id:", id, ")");
-  return true;
+  return { ok: true, error: null };
 }
 
-async function deletePeriodoElectrico(id: number): Promise<boolean> {
+async function deletePeriodoElectrico(id: number): Promise<{ ok: boolean; error: string | null }> {
   const sb = getSupabaseClient();
-  if (!sb) return false;
-  const { error } = await sb.from("periodos_electricos").delete().eq("id", id);
-  if (error) {
-    console.error("[BYD Wallet] Error al eliminar periodo eléctrico:", error.message);
-    return false;
-  }
-  return true;
-}
+  if (!sb) return { ok: false, error: "Cliente Supabase no disponible. Verifica .env.local" };
 
+  const { data, error } = await sb
+    .from("periodos_electricos")
+    .delete()
+    .eq("id", id)
+    .select("id");
+
+  if (error) {
+    const isRls = error.code === "42501" || error.message.toLowerCase().includes("row-level security");
+    console.error("[BYD Wallet] Error al eliminar periodo eléctrico:", { id, message: error.message, code: error.code });
+    return {
+      ok: false,
+      error: isRls
+        ? "Supabase bloqueó el DELETE por RLS en periodos_electricos. Ejecuta docs/migrations/010_periodos_electricos_rls_delete.sql en el SQL Editor."
+        : `No se pudo eliminar el recibo: ${error.message}`,
+    };
+  }
+
+  if (!data || data.length === 0) {
+    // RLS sin política DELETE para anon: PostgREST responde 204 pero afecta 0 filas.
+    console.error("[BYD Wallet] DELETE de periodo eléctrico no afectó filas (id:", id, ") — probable RLS sin política DELETE.");
+    return {
+      ok: false,
+      error: "No se eliminó el recibo: RLS de periodos_electricos no permite DELETE para anon. Ejecuta docs/migrations/010_periodos_electricos_rls_delete.sql.",
+    };
+  }
+
+  console.log("[BYD Wallet] Periodo eléctrico eliminado (id:", id, ")");
+  return { ok: true, error: null };
+}
 
 // ── KPI computation from Supabase data ───────────────────────────────────────
 function computeKpisFromRecargas(recargas: RecargaRow[], config: ConfiguracionRow | null) {
@@ -3051,7 +3104,7 @@ function ReciboForm({
   initialData,
   isEdit,
 }: {
-  onSave: (data: Omit<PeriodoElectricoRow, "id" | "created_at" | "costo_kwh_mxn">) => Promise<boolean>;
+  onSave: (data: Omit<PeriodoElectricoRow, "id" | "created_at" | "costo_kwh_mxn">) => Promise<{ ok: boolean; error: string | null }>;
   onClose: () => void;
   initialData?: PeriodoElectricoRow | null;
   isEdit?: boolean;
@@ -3098,7 +3151,7 @@ function ReciboForm({
     }
 
     setSaving(true);
-    const success = await onSave({
+    const result = await onSave({
       fecha_inicio: fechaInicio,
       fecha_fin: fechaFin,
       kwh_bimestre: kwhNum,
@@ -3110,8 +3163,8 @@ function ReciboForm({
       notas: notas || null,
     });
     setSaving(false);
-    if (!success) {
-      setError("No se pudo guardar. Verifica que no se traslape con otro periodo y revisa la consola.");
+    if (!result.ok) {
+      setError(result.error || "No se pudo guardar. Verifica los datos e inténtalo de nuevo.");
     }
   };
 
@@ -5191,7 +5244,7 @@ function GraficoHistorico({
 
   const metricaLabel: Record<GraficoMetrica, string> = {
     kwh: "Consumo (kWh)",
-    costo: "Costo total",
+    costo: "Costo BYD",
     promedio: "Costo promedio kWh",
   };
 
@@ -5335,7 +5388,7 @@ function SeccionEnergia({
     ? Math.round(kwhBydRounded * costoMarginalPorKwh * 100) / 100
     : 0;
 
-  const recibosAnteriores = periodos.slice(1);
+  const recibosHistorial = periodos;
 
   // ── Detail modal ──
   const detalle = reciboEnDetalle;
@@ -5666,21 +5719,29 @@ function SeccionEnergia({
       <div className="mt-2 rounded-xl border border-white/5 bg-white/[0.02] p-3">
         <h3 className="mb-2 text-xs font-medium text-white/50 uppercase tracking-wide">Historial de recibos</h3>
         {periodos.length > 0 ? (
-          recibosAnteriores.length > 0 ? (
-            <div className="space-y-1.5">
-              {recibosAnteriores.map((r) => {
+          <div className="space-y-1.5">
+              {recibosHistorial.map((r) => {
                 const hByd = getBydKwhForPeriod(r, cargas);
                 const total = Number(r.kwh_bimestre);
                 const bydKwh = hByd.value;
                 const casaKwh = Math.max(0, total - bydKwh);
                 const bydPct = total > 0 ? Math.round((bydKwh / total) * 100) : 0;
                 const casaPct = 100 - bydPct;
+                // Costos del recibo con la misma lógica oficial del vigente y del Dashboard.
+                const ce = getCentroEnergiaCostos(r, cargas);
+                const costoBydRecibo = ce?.costoByd ?? 0;
+                const costoCasaRecibo = ce?.costoCasa ?? 0;
                 return (
                   <div key={r.id} className="flex items-center gap-2 rounded-lg bg-white/[0.03] px-3 py-1.5">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-baseline gap-x-3">
                         <span className="text-[11px] font-medium text-white/60">
                           {formatDateOnlyMX(r.fecha_inicio)} — {formatDateOnlyMX(r.fecha_fin)}
+                          {ultimoRecibo && r.id === ultimoRecibo.id && (
+                            <span className="ml-2 rounded-full bg-byd-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-byd-400">
+                              Vigente
+                            </span>
+                          )}
                         </span>
                         <span className="text-[11px] text-white/30">{formatCurrency(r.costo_total_mxn)}</span>
                         <span className="text-[10px] text-white/20">
@@ -5694,6 +5755,10 @@ function SeccionEnergia({
                         {getPeriodoAlerts(r).map((a, i) => (
                           <span key={i} className="text-amber-400/60">⚠️ {a}</span>
                         ))}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap gap-x-3 text-[10px]">
+                        <span className="text-byd-400/80">Costo BYD: {formatCurrency(costoBydRecibo)}</span>
+                        <span className="text-amber-400/80">Costo Casa: {formatCurrency(costoCasaRecibo)}</span>
                       </div>
                     </div>
                     <div className="flex shrink-0 gap-1">
@@ -5726,9 +5791,6 @@ function SeccionEnergia({
                 );
               })}
             </div>
-          ) : (
-            <p className="text-sm text-white/30">Solo hay un recibo registrado (el vigente).</p>
-          )
         ) : (
           <p className="text-sm text-white/30">Aquí se listarán los recibos CFE registrados.</p>
         )}
@@ -5846,6 +5908,7 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [editingRecibo, setEditingRecibo] = useState<PeriodoElectricoRow | null>(null);
   const [deletingRecibo, setDeletingRecibo] = useState<PeriodoElectricoRow | null>(null);
+  const [deleteReciboError, setDeleteReciboError] = useState<string | null>(null);
   const [reciboEnDetalle, setReciboEnDetalle] = useState<PeriodoElectricoRow | null>(null);
   const [costoMarginalManual, setCostoMarginalManual] = useState("");
   const [editingGasolina, setEditingGasolina] = useState<GasolinaEntry | null>(null);
@@ -6974,12 +7037,12 @@ export default function Home() {
       <Modal isOpen={formModal === "recibo"} onClose={() => setFormModal(null)} title="➕ Nuevo recibo CFE">
         <ReciboForm
           onSave={async (data) => {
-            const ok = await insertPeriodoElectrico(data);
-            if (ok) {
+            const result = await insertPeriodoElectrico(data);
+            if (result.ok) {
               setFormModal(null);
               setKpiVersion((v) => v + 1);
             }
-            return ok;
+            return result;
           }}
           onClose={() => setFormModal(null)}
         />
@@ -6992,12 +7055,12 @@ export default function Home() {
             initialData={editingRecibo}
             isEdit
             onSave={async (data) => {
-              const ok = await updatePeriodoElectrico(editingRecibo.id, data);
-              if (ok) {
+              const result = await updatePeriodoElectrico(editingRecibo.id, data);
+              if (result.ok) {
                 setEditingRecibo(null);
                 setKpiVersion((v) => v + 1);
               }
-              return ok;
+              return result;
             }}
             onClose={() => setEditingRecibo(null)}
           />
@@ -7009,15 +7072,24 @@ export default function Home() {
         isOpen={!!deletingRecibo}
         title="Eliminar recibo"
         message="¿Deseas eliminar este recibo?"
+        error={deleteReciboError}
         onConfirm={async () => {
           if (!deletingRecibo) return;
-          const ok = await deletePeriodoElectrico(deletingRecibo.id);
-          if (ok) {
+          const result = await deletePeriodoElectrico(deletingRecibo.id);
+          if (result.ok) {
+            setDeleteReciboError(null);
             setDeletingRecibo(null);
+            // kpiVersion re-dispara el useEffect de carga → la lista se actualiza
+            // de inmediato (el recibo desaparece sin necesidad de recargar).
             setKpiVersion((v) => v + 1);
+          } else {
+            setDeleteReciboError(result.error);
           }
         }}
-        onCancel={() => setDeletingRecibo(null)}
+        onCancel={() => {
+          setDeleteReciboError(null);
+          setDeletingRecibo(null);
+        }}
       />
 
       {/* ═══ Gasolina detail modal ═══ */}

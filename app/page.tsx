@@ -559,6 +559,49 @@ async function deleteCargaElectrica(id: number): Promise<{ error: string | null 
   return { error: null };
 }
 
+// ── Recargas (gasolina) — INSERT contra Supabase ─────────────────────────────
+// La tabla `recargas` es la fuente de verdad de la sección Gasolina. Antes de
+// esta corrección la app NUNCA insertaba aquí (solo localStorage), por lo que
+// las recargas nuevas no persistían ni aparecían en la UI.
+
+async function insertRecarga(
+  row: Omit<RecargaRow, "id" | "created_at">
+): Promise<{ id: number | null; error: string | null }> {
+  const sb = getSupabaseClient();
+  if (!sb) {
+    return { id: null, error: "Cliente Supabase no disponible. Verifica .env.local" };
+  }
+
+  const { data, error } = await sb
+    .from("recargas")
+    .insert(row as never)
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    const isRls = error.code === "42501" || error.message.toLowerCase().includes("row-level security");
+    const isColumn = error.code === "PGRST204" || error.code === "42703"
+      || error.message.toLowerCase().includes("column");
+    const userMessage = isRls
+      ? "Supabase bloqueó el INSERT en recargas (RLS). Ejecuta docs/migrations/009_recargas_rls_write.sql en el SQL Editor."
+      : isColumn
+        ? `Columna o campo inválido en recargas: ${error.message}`
+        : error.message;
+    console.error("[BYD Wallet] Error al insertar recarga:", {
+      message: error.message,
+      code: error.code,
+      details: error.details,
+      hint: error.hint,
+      payload: row,
+    });
+    return { id: null, error: userMessage };
+  }
+
+  const id = (data as { id: number } | null)?.id ?? null;
+  console.log("[BYD Wallet] Recarga insertada correctamente (id:", id, ")");
+  return { id, error: null };
+}
+
 function isCargaSupabaseDb(id: string): boolean {
   return /^\d+$/.test(id);
 }
@@ -574,6 +617,37 @@ function cargaEntryToDbRow(entry: CargaEntry): Omit<CargaElectricaRow, "id" | "c
     costo_total_mxn: entry.costo,
     tipo_carga: entry.tipo,
     notas: entry.notas ?? null,
+  };
+}
+
+// Convierte YYYY-MM-DD (formato del <input type="date">) a DD/MM/YY,
+// el formato histórico usado por la tabla `recargas` en Supabase.
+function isoToDmy(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return iso;
+  const [, year, month, day] = m;
+  return `${day}/${month}/${year.slice(2)}`;
+}
+
+// Mapea una GasolinaEntry del formulario a una fila real de la tabla `recargas`.
+// Usa los nombres de columna verificados contra los registros existentes en Supabase.
+function recargaEntryToDbRow(entry: GasolinaEntry): Omit<RecargaRow, "id" | "created_at"> {
+  const litros = entry.litros || 0;
+  return {
+    fecha: isoToDmy(entry.fecha),
+    fecha_hora: null,
+    odometro_km: entry.kilometraje,
+    distancia_km: null,
+    tipo_combustible: "Gasolina Premium",
+    litros,
+    precio_litro_mxn: litros > 0 ? Math.round((entry.costo / litros) * 100) / 100 : 0,
+    costo_total_mxn: entry.costo,
+    completar_tanque: null,
+    tanque_pct: null,
+    rendimiento_fuelio_km_l: null,
+    costo_km_fuelio_mxn: null,
+    gasolinera: entry.concepto || null,
+    notas: null,
   };
 }
 
@@ -1197,11 +1271,15 @@ function GasolinaForm({
   onClose,
   initialData,
   isEdit,
+  saving = false,
+  externalError = null,
 }: {
   onSave: (entry: GasolinaEntry) => void;
   onClose: () => void;
   initialData?: GasolinaEntry | null;
   isEdit?: boolean;
+  saving?: boolean;
+  externalError?: string | null;
 }) {
   const [litros, setLitros] = useState(initialData ? String(initialData.litros) : "");
   const [costo, setCosto] = useState(initialData ? String(initialData.costo) : "");
@@ -1224,17 +1302,22 @@ function GasolinaForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
+      {externalError && (
+        <p className="rounded-lg border border-red-500/20 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+          {externalError}
+        </p>
+      )}
       <InputField label="Fecha" type="date" value={fecha} onChange={setFecha} required />
       <InputField label="Litros" type="number" step="0.1" value={litros} onChange={setLitros} required />
       <InputField label="Costo ($)" type="number" value={costo} onChange={setCosto} required />
       <InputField label="Kilometraje" type="number" value={kilometraje} onChange={setKilometraje} required />
       <InputField label="Gasolinera" type="text" value={concepto} onChange={setConcepto} placeholder="Ej. Pemex, Shell..." required />
       <div className="flex gap-2 pt-2">
-        <button type="button" onClick={onClose} className="flex-1 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/60 transition-colors hover:bg-white/10">
+        <button type="button" onClick={onClose} disabled={saving} className="flex-1 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-white/60 transition-colors hover:bg-white/10 disabled:opacity-50">
           Cancelar
         </button>
-        <button type="submit" className="flex-1 rounded-lg bg-byd-500 px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-byd-400">
-          {isEdit ? "Actualizar" : "Guardar"}
+        <button type="submit" disabled={saving} className="flex-1 rounded-lg bg-byd-500 px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-byd-400 disabled:opacity-50">
+          {saving ? "Guardando..." : isEdit ? "Actualizar" : "Guardar"}
         </button>
       </div>
     </form>
@@ -5835,6 +5918,8 @@ export default function Home() {
   const [editingGasolina, setEditingGasolina] = useState<GasolinaEntry | null>(null);
   const [deletingGasolina, setDeletingGasolina] = useState<GasolinaEntry | null>(null);
   const [gasolinaEnDetalle, setGasolinaEnDetalle] = useState<GasolinaEntry | null>(null);
+  const [gasolinaSaveError, setGasolinaSaveError] = useState<string | null>(null);
+  const [savingGasolina, setSavingGasolina] = useState(false);
   const [registrarServicioKm, setRegistrarServicioKm] = useState<number | null>(null);
   const [editingMantenimiento, setEditingMantenimiento] = useState<MantenimientoEntry | null>(null);
   const [deletingMantenimiento, setDeletingMantenimiento] = useState<MantenimientoEntry | null>(null);
@@ -6164,6 +6249,33 @@ export default function Home() {
     setCargaEnDetalle((current) => (current?.id === entry.id ? null : current));
     setEditingCarga((current) => (current?.id === entry.id ? null : current));
     setKpiVersion((v) => v + 1);
+  }, []);
+
+  const handleSaveGasolina = useCallback(async function (entry: GasolinaEntry) {
+    setGasolinaSaveError(null);
+    setSavingGasolina(true);
+
+    try {
+      const result = await insertRecarga(recargaEntryToDbRow(entry));
+      if (result.error) {
+        setGasolinaSaveError(result.error);
+        return;
+      }
+
+      // Re-leer desde Supabase para que la UI muestre la recarga con su id real
+      const refreshed = await fetchRecargasFromSupabase();
+      setRecargas(refreshed);
+
+      setGasolinaSaveError(null);
+      setFormModal(null);
+      setEditingGasolina(null);
+      setKpiVersion((v) => v + 1);
+    } catch (err) {
+      console.error("[BYD Wallet] Error inesperado al guardar recarga:", err);
+      setGasolinaSaveError(err instanceof Error ? err.message : "Error al guardar la recarga");
+    } finally {
+      setSavingGasolina(false);
+    }
   }, []);
 
   const handleUpdateGasolina = useCallback(function (updated: GasolinaEntry) {
@@ -6718,11 +6830,10 @@ export default function Home() {
       {/* ═══ MODALS ═══ */}
       <Modal isOpen={formModal === "gasolina"} onClose={() => setFormModal(null)} title="Agregar carga de gasolina">
         <GasolinaForm
-          onSave={(entry) => {
-            handleSave(KEYS.gasolina, entry);
-            setFormModal(null);
-          }}
+          onSave={handleSaveGasolina}
           onClose={() => setFormModal(null)}
+          saving={savingGasolina}
+          externalError={gasolinaSaveError}
         />
       </Modal>
 

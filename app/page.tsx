@@ -2191,7 +2191,7 @@ function HistoryTable({
       </div>
 
       {/* Desktop table */}
-      <div className="hidden overflow-hidden rounded-xl border border-white/5 sm:block">
+      <div className="hidden overflow-x-auto rounded-xl border border-white/5 md:block">
         <table className="w-full text-left text-xs">
           <thead>
             <tr className="border-b border-white/5 bg-white/[0.03] text-[9px] font-medium uppercase tracking-wider text-white/30">
@@ -2233,7 +2233,7 @@ function HistoryTable({
       </div>
 
       {/* Mobile cards */}
-      <div className="space-y-1.5 sm:hidden">
+      <div className="space-y-1.5 md:hidden">
         {filtered.map((row) => (
           <div key={row.id} className="rounded-lg border border-white/5 bg-white/[0.03] px-3 py-2">
             <div className="mb-0.5 flex items-center justify-between gap-2">
@@ -5215,7 +5215,7 @@ function SeccionMantenimiento({
 }
 
 // ── Gráfico histórico (SVG puro, sin librerías) ──────────────────────────
-type GraficoMetrica = "kwh" | "costo" | "promedio";
+type GraficoMetrica = "kwh" | "hogar" | "costo" | "promedio";
 
 function GraficoHistorico({
   periodos,
@@ -5264,20 +5264,29 @@ function GraficoHistorico({
       : `$${v.toFixed(2)}`;
 
   const metricaLabel: Record<GraficoMetrica, string> = {
-    kwh: "Consumo (kWh)",
+    kwh: "Consumo BYD (kWh)",
+    hogar: "Consumo hogar (kWh)",
     costo: "Costo BYD",
     promedio: "Costo promedio kWh",
   };
 
+  const metricaLabelShort: Record<GraficoMetrica, string> = {
+    kwh: "BYD",
+    hogar: "Hogar",
+    costo: "Costo BYD",
+    promedio: "Promedio",
+  };
+
   return (
     <div className="mt-2 rounded-xl border border-white/5 bg-white/[0.02] p-3">
-      <div className="mb-3 flex items-center justify-between">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
         <h3 className="text-sm font-medium text-white/80">📈 Evolución histórica</h3>
-        <div className="flex gap-1.5">
-          {(["kwh", "costo", "promedio"] as GraficoMetrica[]).map((m) => (
+        <div className="flex flex-wrap gap-1.5">
+          {(["kwh", "hogar", "costo", "promedio"] as GraficoMetrica[]).map((m) => (
             <button
               key={m}
               type="button"
+              title={metricaLabel[m]}
               onClick={() => setMetrica(m)}
               className={`rounded-lg px-2 py-1 text-[10px] font-medium transition-colors ${
                 metrica === m
@@ -5285,7 +5294,7 @@ function GraficoHistorico({
                   : "bg-white/[0.04] text-white/35 hover:text-white/60"
               }`}
             >
-              {metricaLabel[m]}
+              {metricaLabelShort[m]}
             </button>
           ))}
         </div>
@@ -6448,7 +6457,7 @@ export default function Home() {
   // Loading state
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#080a0b] text-white">
+      <div className="flex min-h-screen supports-[height:100dvh]:min-h-dvh items-center justify-center bg-[#080a0b] text-white">
         <div className="text-center">
           <div className="mb-4 mx-auto h-8 w-8 animate-spin rounded-full border-2 border-byd-500 border-t-transparent" />
           <p className="text-sm text-white/50">Conectando con Supabase...</p>
@@ -6461,7 +6470,7 @@ export default function Home() {
   // Error state
   if (error) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#080a0b] text-white p-4">
+      <div className="flex min-h-screen supports-[height:100dvh]:min-h-dvh items-center justify-center bg-[#080a0b] text-white p-4">
         <div className="max-w-md text-center">
           <p className="mb-2 text-4xl">⚠️</p>
           <h2 className="mb-2 text-lg font-semibold">Error de conexión</h2>
@@ -6486,7 +6495,7 @@ export default function Home() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#080a0b] text-white selection:bg-byd-500/30">
+    <div className="flex h-screen supports-[height:100dvh]:h-dvh overflow-hidden bg-[#080a0b] text-white selection:bg-byd-500/30">
       {/* Background */}
       <div className="pointer-events-none fixed inset-0 overflow-hidden">
         <div className="absolute -top-40 right-[-10%] h-[500px] w-[500px] rounded-full bg-byd-500/[0.04] blur-[120px]" />
@@ -6562,10 +6571,10 @@ export default function Home() {
 
         {/* Scrollable content */}
         <div className="flex-1 overflow-y-auto">
-        <div className="px-3 pb-4 pt-2.5 sm:px-4">
+        <div className="mx-auto w-full max-w-[1400px] px-3 pb-4 pt-2.5 sm:px-4">
 
         {/* 6-chip global KPI row */}
-        <section className="mb-2 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+        <section className="mb-2 grid grid-cols-2 gap-1.5 md:grid-cols-4 xl:grid-cols-8">
           {/* Selector de periodo de gasto (sustituye al KPI fijo "Gasto anual") */}
           <div className="relative col-span-2 flex min-h-[52px] flex-col justify-center rounded-xl border border-white/5 bg-white/[0.025] px-2.5 py-1.5">
             <p className="mb-0.5 truncate pr-2 text-[9px] font-medium uppercase leading-none tracking-wider text-white/30">Gasto</p>

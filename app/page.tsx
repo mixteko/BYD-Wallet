@@ -160,7 +160,7 @@ type Section = "dashboard" | "gasolina" | "cargas" | "mantenimiento" | "historia
 
 type FormModal = "gasolina" | "carga" | "mantenimiento" | "settings" | "recibo" | null;
 
-type HistoryPeriodFilter = "hoy" | "semana" | "mes" | "ano";
+type HistoryPeriodFilter = "hoy" | "semana" | "mes" | "ano" | "todos";
 type HistoryCategoryFilter = "todos" | "gasolina" | "electricidad" | "mantenimiento" | "otros" | "cfe";
 
 interface HistoryRow {
@@ -2020,7 +2020,7 @@ function HistoryTable({
   onViewCfe: (periodo: PeriodoElectricoRow) => void;
   onNavigate: (section: Section) => void;
 }) {
-  const [periodFilter, setPeriodFilter] = useState<HistoryPeriodFilter>("mes");
+  const [periodFilter, setPeriodFilter] = useState<HistoryPeriodFilter>("todos");
   const [categoryFilter, setCategoryFilter] = useState<HistoryCategoryFilter>("todos");
 
   const now = new Date();
@@ -2108,10 +2108,19 @@ function HistoryTable({
   }, [gasolinaList, cargasList, periodosElectricos, normalizedMaintenance, otrosCostosList, onViewGasolina, onViewCarga, onViewCfe, onNavigate]);
 
   const filtered = allRows.filter((row) => {
-    if (categoryFilter !== "todos" && row.category !== categoryFilter) return false;
+    // "Electricidad" incluye cargas EV (electricidad) y recibos/periodos CFE (cfe):
+    // ambos son eventos eléctricos del vehículo.
+    if (
+      categoryFilter !== "todos" &&
+      row.category !== categoryFilter &&
+      !(categoryFilter === "electricidad" && row.category === "cfe")
+    ) {
+      return false;
+    }
     const d = normalizeDate(row.fecha || row.fecha_hora || "");
     if (!d) return false;
     switch (periodFilter) {
+      case "todos": return true;
       case "hoy": return isSameDay(d, now);
       case "semana": return isThisWeek(d, now);
       case "mes": return isThisMonth(d, now);
@@ -2151,6 +2160,7 @@ function HistoryTable({
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[10px] font-semibold uppercase tracking-wider text-white/50">Historial completo</h2>
         <div className="flex flex-wrap gap-1">
+          <HistoryFilterButton active={periodFilter === "todos"} label="Todos" onClick={() => setPeriodFilter("todos")} />
           <HistoryFilterButton active={periodFilter === "hoy"} label="Hoy" onClick={() => setPeriodFilter("hoy")} />
           <HistoryFilterButton active={periodFilter === "semana"} label="Semana" onClick={() => setPeriodFilter("semana")} />
           <HistoryFilterButton active={periodFilter === "mes"} label="Mes" onClick={() => setPeriodFilter("mes")} />

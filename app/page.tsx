@@ -73,7 +73,23 @@ interface CargaEntry {
   costo: number;
   costoPorKwh: number;
   kmEvObtenidos: number;
+  /** Procedencia del km EV: real (capturado), estimado, o legacy sin evidencia. */
+  kmEvOrigen?: "real" | "estimado" | "legacy-desconocido";
+  /** Procedencia del kWh: real (medido), estimado (%×capacidad), o derivado (distancia/constante). */
+  kwhOrigen?: "real" | "estimado" | "derivado";
   notas?: string | null;
+}
+
+/**
+ * Sidecar local de procedencia EV: asocia km EV reales/procedencia a una fila de
+ * `cargas_electricas` (que no tiene esas columnas). Se persiste en localStorage
+ * para que la serie eléctrica y el IEH puedan consumirlos tras el round-trip.
+ */
+interface CargaEvProvenance {
+  dbId: number;
+  kmEvObtenidos: number;
+  kmEvOrigen: "real" | "estimado";
+  kwhOrigen: "real" | "estimado" | "derivado";
 }
 
 interface ChecklistItemState {
@@ -328,6 +344,7 @@ function saveTickets(tickets: TicketEntry[]): void {
 const KEYS = {
   gasolina: "byd-gasolina",
   cargas: "byd-cargas",
+  cargasProvenance: "byd-cargas-ev-provenance",
   mantenimiento: "byd-mantenimiento",
   otrosCostos: "byd-otros-costos",
   settings: "byd-settings",
@@ -353,6 +370,29 @@ function saveData<T>(key: string, data: T): void {
   } catch (err) {
     console.warn("saveData: localStorage write failed for key:", key, err);
   }
+}
+
+// ── Sidecar de procedencia EV (localStorage) ─────────────────────────────────
+function loadCargasProvenance(): Record<string, CargaEvProvenance> {
+  return loadData<Record<string, CargaEvProvenance>>(KEYS.cargasProvenance, {});
+}
+
+function saveCargaProvenance(rec: CargaEvProvenance): void {
+  const map = loadCargasProvenance();
+  map[String(rec.dbId)] = rec;
+  saveData(KEYS.cargasProvenance, map);
+}
+
+function removeCargaProvenance(dbId: number): void {
+  const map = loadCargasProvenance();
+  if (map[String(dbId)]) {
+    delete map[String(dbId)];
+    saveData(KEYS.cargasProvenance, map);
+  }
+}
+
+function getCargaProvenance(dbId: number | string): CargaEvProvenance | null {
+  return loadCargasProvenance()[String(dbId)] ?? null;
 }
 
 function generateId(): string {
@@ -676,13 +716,20 @@ function mapRecargaEvToCargaEntry(r: RecargaRow, rendimientoKmKwh: number): Carg
     costo: Number(r.costo_total_mxn),
     costoPorKwh: Number(r.precio_litro_mxn) || 0,
     kmEvObtenidos: Number(r.distancia_km || 0),
+    // Distancia real, pero kWh derivado con rendimiento de referencia → EXCLUIDO
+    // de la serie km/kWh y del IEH (evita circularidad: distancia/(distancia/const) = const).
+    kmEvOrigen: "real",
+    kwhOrigen: "derivado",
   };
 }
 
-function mapCargaElectricaToEntry(r: CargaElectricaRow, rendimientoKmKwh: number): CargaEntry {
+function mapCargaElectricaToEntry(r: CargaElectricaRow): CargaEntry {
   const kwh = Number(r.kwh_estimados || 0);
   const costo = Number(r.costo_total_mxn || 0);
   const tipo = normalizeTipoCargaEv(r.tipo_carga) as TipoCargaEv;
+  // Si existe sidecar de procedencia (carga guardada por el formulario con km EV
+  // reales), se sobreescribe el km/procedencia; si no, legacy sin evidencia.
+  const prov = getCargaProvenance(r.id);
   return {
     id: String(r.id),
     fecha: r.fecha || "",
@@ -692,7 +739,9 @@ function mapCargaElectricaToEntry(r: CargaElectricaRow, rendimientoKmKwh: number
     kwhCargados: kwh,
     costo,
     costoPorKwh: Number(r.tarifa_kwh_mxn || 0) || (kwh > 0 ? Math.round(costo / kwh) : 0),
-    kmEvObtenidos: kwh > 0 ? Math.round(kwh * rendimientoKmKwh) : 0,
+    kmEvObtenidos: prov ? prov.kmEvObtenidos : 0,
+    kmEvOrigen: prov ? prov.kmEvOrigen : "legacy-desconocido",
+    kwhOrigen: prov ? prov.kwhOrigen : "estimado",
     notas: r.notas,
   };
 }
@@ -926,7 +975,6 @@ function computeKpisFromRecargas(recargas: RecargaRow[], config: ConfiguracionRo
     rendimientoKmL: kmRecorridos > 0 && totalLitros > 0
       ? Math.round((kmRecorridos / totalLitros) * 10) / 10
       : 18.5,
-    rendimientoKmKwh: config?.bateria_kwh ? 6.2 : 6.2,
     ahorroAcumulado: 0,
     vehiculo: config?.vehiculo || "BYD King",
     totalKm: kmRecorridos,
@@ -1345,6 +1393,14 @@ function CargaForm({
   const [pctInicial, setPctInicial] = useState(initialData != null ? String(initialData.pctInicial) : "");
   const [pctFinal, setPctFinal] = useState(initialData != null ? String(initialData.pctFinal) : "");
   const [costoTotal, setCostoTotal] = useState(initialData != null ? String(initialData.costo) : "");
+  // Prefill solo cuando el km EV tiene procedencia REAL. Para estimado/legacy se
+  // deja vacío: el usuario debe reingresar el km real explícitamente, evitando
+  // "upgradear" silenciosamente un valor estimado a "real".
+  const [kmEvRecorridos, setKmEvRecorridos] = useState(
+    initialData != null && initialData.kmEvOrigen === "real" && initialData.kmEvObtenidos > 0
+      ? String(initialData.kmEvObtenidos)
+      : "",
+  );
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -1357,7 +1413,9 @@ function CargaForm({
   const kwhCargados = pctCargado > 0 ? Math.round(((pctCargado / 100) * capacidadBateria) * 10) / 10 : 0;
   const costo = parseInt(costoTotal) || 0;
   const costoPorKwh = kwhCargados > 0 ? Math.round(costo / kwhCargados) : 0;
-  const kmEvObtenidos = kwhCargados > 0 ? Math.round(kwhCargados * settings.rendimientoKmKwh) : 0;
+  // Km EV reales capturados por el usuario. Vacío = ausencia de dato real (0).
+  // Nunca se sustituye por kWh × rendimiento para el histórico eléctrico.
+  const kmEvObtenidos = parseFloat(kmEvRecorridos) > 0 ? Math.round(parseFloat(kmEvRecorridos)) : 0;
   const displayError = formError || externalError;
   const busy = saving || isSubmitting;
 
@@ -1396,6 +1454,11 @@ function CargaForm({
       costo,
       costoPorKwh,
       kmEvObtenidos,
+      // Procedencia explícita:
+      //  - km EV: "real" si el usuario los capturó; si no, ausencia de dato real ("estimado" = 0 km).
+      //  - kWh: siempre "estimado" (calculado con % de batería × capacidad).
+      kmEvOrigen: kmEvObtenidos > 0 ? "real" : "estimado",
+      kwhOrigen: "estimado",
       notas: initialData?.notas ?? null,
     };
 
@@ -1453,11 +1516,23 @@ function CargaForm({
             <span className="font-semibold text-white">{formatCurrency(costoPorKwh)}</span>
           </div>
           <div className="flex justify-between">
-            <span className="text-white/40">km EV obtenidos</span>
+            <span className="text-white/40">km EV recorridos</span>
             <span className="font-semibold text-white">{kmEvObtenidos.toLocaleString()} km</span>
           </div>
         </div>
       </div>
+
+      <InputField
+        label="Km EV recorridos (opcional)"
+        type="number"
+        min="0"
+        value={kmEvRecorridos}
+        onChange={setKmEvRecorridos}
+        placeholder="km reales en modo EV"
+      />
+      <p className="-mt-1 text-[9px] leading-relaxed text-white/30">
+        Kilómetros eléctricos reales asociados a esta carga. Si se deja vacío, esta carga no genera rendimiento eléctrico histórico.
+      </p>
 
       <InputField label="Costo total ($)" type="number" value={costoTotal} onChange={setCostoTotal} required />
       {displayError && (
@@ -2658,20 +2733,17 @@ function GastoPorMes({
 function RendimientoHistorico({
   gasolinaList,
   cargasList,
-  rendimientoKmKwh,
 }: {
   gasolinaList: GasolinaEntry[];
   cargasList: CargaEntry[];
-  rendimientoKmKwh?: number;
 }) {
-  const rendimiento = rendimientoKmKwh && rendimientoKmKwh > 0 ? rendimientoKmKwh : 6.2;
   const series = useMemo(
-    () => buildEfficiencySeries(gasolinaList, cargasList, rendimiento),
-    [gasolinaList, cargasList, rendimiento],
+    () => buildEfficiencySeries(gasolinaList, cargasList),
+    [gasolinaList, cargasList],
   );
   const { gasolineSeries, electricSeries, globalSeries, chartData } = series;
   const hasGasolina = gasolineSeries.length > 0;
-  const hasEvChargesWithKwh = cargasList.some((c) => c.kwhCargados > 0);
+  const hasCargasEvConKwh = cargasList.some((c) => c.kwhCargados > 0);
   const hasElectricidad = electricSeries.length > 0;
   const hasGlobal = globalSeries.length > 0;
 
@@ -2687,8 +2759,10 @@ function RendimientoHistorico({
 
   return (
     <ChartCard title="Rendimiento histórico">
-      {hasGasolina && hasEvChargesWithKwh && !hasElectricidad && (
-        <p className="mb-1.5 text-[9px] text-white/30">Faltan cargas EV para calcular km/kWh.</p>
+      {hasGasolina && hasCargasEvConKwh && !hasElectricidad && (
+        <p className="mb-1.5 text-[9px] text-white/30">
+          Hay cargas EV, pero sin km EV reales registrados: la serie eléctrica histórica solo se muestra con km EV reales.
+        </p>
       )}
       <ResponsiveContainer width="100%" height={130}>
         <LineChart data={chartData} margin={{ top: 4, right: hasElectricidad ? 8 : 4, left: -20, bottom: 0 }}>
@@ -2742,7 +2816,7 @@ function RendimientoHistorico({
               strokeWidth={1.5}
               dot={{ r: 3, fill: "#0ea5e9" }}
               connectNulls
-              name="Km/kWh eléctrico estimado"
+              name="Km/kWh eléctrico"
             />
           )}
           {hasGlobal && (
@@ -2754,7 +2828,7 @@ function RendimientoHistorico({
               strokeWidth={1.5}
               dot={{ r: 2, fill: "#22c55e" }}
               connectNulls={false}
-              name="Km/L global"
+              name="Km/L acumulado (gasolina)"
             />
           )}
         </LineChart>
@@ -5226,16 +5300,26 @@ function GraficoHistorico({
 }) {
   const [metrica, setMetrica] = useState<GraficoMetrica>("kwh");
 
+  // Métrica "kwh" = consumo del VEHÍCULO en el periodo (casa + recargas externas),
+  // calculado por el motor. El consumo del hogar (kwh_bimestre) se conserva aparte
+  // como dato informativo del recibo CFE (no es consumo del BYD).
   const data = [...periodos].reverse().map((r) => ({
     label: formatDateShort(r.fecha_fin),
-    kwh: Number(r.kwh_bimestre) || 0,
+    kwh: calculateElectricKwhForPeriod(r, cargas).total,
+    hogar: Number(r.kwh_bimestre) || 0,
     costo: calculateElectricCostForPeriod(r, cargas),
     promedio: r.costo_kwh_mxn ? Number(r.costo_kwh_mxn) : 0,
     r,
   }));
 
   const getValue = (d: (typeof data)[0]) =>
-    metrica === "kwh" ? d.kwh : metrica === "costo" ? d.costo : d.promedio;
+    metrica === "kwh"
+      ? d.kwh
+      : metrica === "hogar"
+        ? d.hogar
+        : metrica === "costo"
+          ? d.costo
+          : d.promedio;
 
   const values = data.map(getValue);
   const maxVal = Math.max(...values, 1);
@@ -5257,11 +5341,11 @@ function GraficoHistorico({
     .join(" ");
 
   const fmtY = (v: number) =>
-    metrica === "kwh"
+    metrica === "kwh" || metrica === "hogar"
       ? `${Math.round(v)}`
       : metrica === "costo"
-      ? `$${Math.round(v)}`
-      : `$${v.toFixed(2)}`;
+        ? `$${Math.round(v)}`
+        : `$${v.toFixed(2)}`;
 
   const metricaLabel: Record<GraficoMetrica, string> = {
     kwh: "Consumo BYD (kWh)",
@@ -5355,7 +5439,7 @@ function GraficoHistorico({
           return (
             <g key={i}>
               <circle cx={x} cy={y} r={3} fill="#38bdf8" />
-              <title>{`${d.label}: ${fmtY(getValue(d))}`}</title>
+              <title>{metrica === "kwh" ? `${d.label}: BYD ${fmtY(d.kwh)} kWh · Hogar ${fmtY(d.hogar)} kWh` : `${d.label}: ${fmtY(getValue(d))}`}</title>
               <text
                 x={x}
                 y={H - 4}
@@ -6077,8 +6161,10 @@ export default function Home() {
 
   // Map cargas eléctricas desde Supabase + legacy recargas EV + localStorage pendiente
   const cargasList = useMemo(() => {
+    // Solo las recargas EV legacy (tipo Electricidad/EV con distancia_km real) usan
+    // el rendimiento de referencia para estimar kWh; el km EV real proviene de distancia_km.
     const rendimientoKmKwh = settings.rendimientoKmKwh || 6.2;
-    const fromDb = cargasElectricasDb.map((r) => mapCargaElectricaToEntry(r, rendimientoKmKwh));
+    const fromDb = cargasElectricasDb.map((r) => mapCargaElectricaToEntry(r));
     const dbIds = new Set(fromDb.map((e) => e.id));
 
     const fromRecargas = recargas
@@ -6302,12 +6388,15 @@ export default function Home() {
 
     const row = cargaEntryToDbRow(entry);
     let errorMessage: string | null = null;
+    let dbId: number | null = null;
 
     if (isCargaSupabaseDb(entry.id)) {
-      const result = await updateCargaElectrica(Number(entry.id), row);
+      dbId = Number(entry.id);
+      const result = await updateCargaElectrica(dbId, row);
       errorMessage = result.error;
     } else {
       const result = await insertCargaElectrica(row);
+      dbId = result.id;
       if (result.error) {
         errorMessage = result.error;
       }
@@ -6318,6 +6407,17 @@ export default function Home() {
     if (errorMessage) {
       setCargaSaveError(errorMessage);
       throw new Error(errorMessage);
+    }
+
+    // Sidecar: conservar km EV reales + procedencia en localStorage, asociados al
+    // id de la fila en Supabase, para que la serie eléctrica y el IEH los consuman.
+    if (dbId != null) {
+      saveCargaProvenance({
+        dbId,
+        kmEvObtenidos: entry.kmEvObtenidos,
+        kmEvOrigen: entry.kmEvOrigen === "real" ? "real" : "estimado",
+        kwhOrigen: entry.kwhOrigen ?? "estimado",
+      });
     }
 
     const refreshed = await fetchCargasElectricasFromSupabase();
@@ -6351,6 +6451,9 @@ export default function Home() {
       setCargaActionError(result.error);
       throw new Error(result.error);
     }
+
+    // Eliminar el sidecar de procedencia de la fila borrada.
+    removeCargaProvenance(Number(entry.id));
 
     const refreshed = await fetchCargasElectricasFromSupabase();
     setCargasElectricasDb(refreshed);
@@ -6908,7 +7011,6 @@ export default function Home() {
               <RendimientoHistorico
                 gasolinaList={gasolinaList}
                 cargasList={cargasList}
-                rendimientoKmKwh={settings.rendimientoKmKwh || 6.2}
               />
               <ComparativoGasolinaVsElectricidad
                 gasolinaList={gasolinaList}
@@ -7160,7 +7262,7 @@ export default function Home() {
           }}
           onClose={() => setFormModal(null)}
           onReset={() => {
-            const keysToClear = [KEYS.gasolina, KEYS.cargas, KEYS.mantenimiento, KEYS.tickets];
+            const keysToClear = [KEYS.gasolina, KEYS.cargas, KEYS.cargasProvenance, KEYS.mantenimiento, KEYS.tickets];
             keysToClear.forEach((k) => localStorage.removeItem(k));
             setFormModal(null);
             setKpiVersion((v) => v + 1);

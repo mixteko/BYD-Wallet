@@ -6,7 +6,7 @@ import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, AreaChart, Area,
   LineChart, Line, CartesianGrid, Legend, PieChart, Pie, Cell,
 } from "recharts";
-import { getSupabaseClient, type RecargaRow, type ConfiguracionRow, type PeriodoElectricoRow, type MaintenanceRecordRow, type MaintenanceExtraCostRow, type CargaElectricaRow } from "@/lib/supabase";
+import { getSupabaseClient, type RecargaRow, type ConfiguracionRow, type PeriodoElectricoRow, type CargaElectricaRow } from "@/lib/supabase";
 import {
   normalizeDate,
   calculateElectricCost,
@@ -729,33 +729,6 @@ async function fetchPeriodosElectricosFromSupabase(): Promise<PeriodoElectricoRo
   return periodos;
 }
 
-async function fetchMaintenanceRecordsFromSupabase(): Promise<MaintenanceRecordRow[]> {
-  const sb = getSupabaseClient();
-  if (!sb) return [];
-  const { data, error } = await sb
-    .from("maintenance_records")
-    .select("*")
-    .order("fecha_realizada", { ascending: false });
-  if (error) {
-    console.warn("[BYD Wallet] Error al consultar maintenance_records:", error.message);
-    return [];
-  }
-  return (data || []) as MaintenanceRecordRow[];
-}
-
-async function fetchMaintenanceExtraCostsFromSupabase(): Promise<MaintenanceExtraCostRow[]> {
-  const sb = getSupabaseClient();
-  if (!sb) return [];
-  const { data, error } = await sb
-    .from("maintenance_extra_costs")
-    .select("*")
-    .order("date", { ascending: false });
-  if (error) {
-    console.warn("[BYD Wallet] Error al consultar maintenance_extra_costs:", error.message);
-    return [];
-  }
-  return (data || []) as MaintenanceExtraCostRow[];
-}
 
 async function insertPeriodoElectrico(row: Omit<PeriodoElectricoRow, "id" | "created_at" | "costo_kwh_mxn">): Promise<boolean> {
   const sb = getSupabaseClient();
@@ -824,44 +797,6 @@ async function deletePeriodoElectrico(id: number): Promise<boolean> {
   return true;
 }
 
-// ── Supabase: maintenance_records ────────────────────────────────────────────
-async function insertMaintenanceRecord(
-  row: Omit<MaintenanceRecordRow, "id" | "created_at">
-): Promise<number | null> {
-  const sb = getSupabaseClient();
-  if (!sb) return null;
-  const { data, error } = await sb.from("maintenance_records").insert(row as never).select("id").single();
-  if (error) {
-    console.error("[BYD Wallet] Error al insertar maintenance_record:", error.message);
-    return null;
-  }
-  return (data as { id: number } | null)?.id ?? null;
-}
-
-async function updateMaintenanceRecord(
-  id: number,
-  row: Partial<Omit<MaintenanceRecordRow, "id" | "created_at">>
-): Promise<boolean> {
-  const sb = getSupabaseClient();
-  if (!sb) return false;
-  const { error } = await sb.from("maintenance_records").update(row as never).eq("id", id);
-  if (error) {
-    console.error("[BYD Wallet] Error al actualizar maintenance_record:", error.message);
-    return false;
-  }
-  return true;
-}
-
-async function deleteMaintenanceRecord(id: number): Promise<boolean> {
-  const sb = getSupabaseClient();
-  if (!sb) return false;
-  const { error } = await sb.from("maintenance_records").delete().eq("id", id);
-  if (error) {
-    console.error("[BYD Wallet] Error al eliminar maintenance_record:", error.message);
-    return false;
-  }
-  return true;
-}
 
 // ── KPI computation from Supabase data ───────────────────────────────────────
 function computeKpisFromRecargas(recargas: RecargaRow[], config: ConfiguracionRow | null) {
@@ -5907,8 +5842,6 @@ export default function Home() {
   const [cargasElectricasDb, setCargasElectricasDb] = useState<CargaElectricaRow[]>([]);
   const [config, setConfig] = useState<ConfiguracionRow | null>(null);
   const [periodosElectricos, setPeriodosElectricos] = useState<PeriodoElectricoRow[]>([]);
-  const [maintenanceRecordsDb, setMaintenanceRecordsDb] = useState<MaintenanceRecordRow[]>([]);
-  const [maintenanceExtraDb, setMaintenanceExtraDb] = useState<MaintenanceExtraCostRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editingRecibo, setEditingRecibo] = useState<PeriodoElectricoRow | null>(null);
@@ -5950,15 +5883,12 @@ export default function Home() {
         setConfig(configData);
         setCargasElectricasDb(cargasElectricasData);
 
-        // Carga adicional de periodos eléctricos (independiente, no bloquea)
-        const [periodosData, maintenanceData, extraCostsData] = await Promise.all([
-          fetchPeriodosElectricosFromSupabase(),
-          fetchMaintenanceRecordsFromSupabase(),
-          fetchMaintenanceExtraCostsFromSupabase(),
-        ]);
+        // Carga adicional de periodos eléctricos (independiente, no bloquea).
+        // Mantenimiento y otros costos se leen exclusivamente de localStorage:
+        // las tablas maintenance_records / maintenance_extra_costs no existen
+        // en Supabase (404), por lo que se eliminaron sus consultas.
+        const periodosData = await fetchPeriodosElectricosFromSupabase();
         setPeriodosElectricos(periodosData);
-        setMaintenanceRecordsDb(maintenanceData);
-        setMaintenanceExtraDb(extraCostsData);
 
         if (recargasData.length === 0) {
           console.warn("[BYD Wallet] No se encontraron recargas en Supabase");
@@ -6090,26 +6020,23 @@ export default function Home() {
     [mantenimientoList, kpiVersion],
   );
 
+  // Fuente oficial de mantenimiento y otros costos: localStorage.
+  // (Antes se intentaba fusionar maintenance_records / maintenance_extra_costs,
+  // tablas que no existen en Supabase → 404. Se conserva solo el origen local.)
   const normalizedMaintenance = useMemo(
-    () => resolveAllNormalizedMaintenance(maintenanceRecordsDb, mantenimientoLocalSources),
-    [maintenanceRecordsDb, mantenimientoLocalSources],
+    () => resolveAllNormalizedMaintenance(null, mantenimientoLocalSources),
+    [mantenimientoLocalSources],
   );
 
   const dashboardMantenimientoRows = useMemo((): DashboardGastoRow[] => {
-    return resolveAllMaintenanceGastoRows(maintenanceRecordsDb, mantenimientoLocalSources);
-  }, [maintenanceRecordsDb, mantenimientoLocalSources]);
+    return resolveAllMaintenanceGastoRows(null, mantenimientoLocalSources);
+  }, [mantenimientoLocalSources]);
 
   const dashboardOtrosRows = useMemo((): DashboardGastoRow[] => {
-    if (maintenanceExtraDb.length > 0) {
-      return maintenanceExtraDb.map((r) => ({
-        fecha: r.date,
-        costo: Number(r.cost),
-      }));
-    }
     return otrosCostosList
       .filter((e) => e.fecha)
       .map((e) => ({ fecha: e.fecha, costo: e.costo }));
-  }, [maintenanceExtraDb, otrosCostosList, kpiVersion]);
+  }, [otrosCostosList, kpiVersion]);
 
   const centroEnergiaResumen = useMemo(
     () => getCentroEnergiaCostos(getUltimoReciboElectrico(periodosElectricos), cargasList),
@@ -6298,20 +6225,6 @@ export default function Home() {
       saveData(KEYS.mantenimiento, list.map((e) => (e.id === entry.id ? entry : e)));
     } else {
       saveData(KEYS.mantenimiento, [...list, entry]);
-      // Fire-and-forget Supabase insert
-      insertMaintenanceRecord({
-        km_programado: entry.kmProgramado ?? 0,
-        meses_programado: entry.mesesProgramado ?? 0,
-        costo_estimado: entry.costoEstimado ?? entry.costo,
-        fecha_realizada: entry.fecha,
-        odometro_realizado: entry.km,
-        costo_real: entry.costoReal ?? entry.costo,
-        agencia: entry.agencia ?? null,
-        notas: entry.notas ?? null,
-        estado: entry.estado,
-      }).catch((err) => {
-        console.error("Supabase insert mantenimiento failed:", err);
-      });
     }
     setRegistrarServicioKm(null);
     setEditingMantenimiento(null);

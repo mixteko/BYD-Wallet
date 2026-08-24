@@ -11,8 +11,8 @@ Dashboard, Reportes y módulos **deben** usar estas funciones; no duplicar fórm
 |---|---|
 | Gasolina | Supabase `recargas` (tipo gasolina) |
 | Electricidad BYD | Centro de Energía (`periodos_electricos`) **+** Cargas EV externas (`cargas_electricas`, tipo ≠ Casa) |
-| Mantenimiento | Supabase `maintenance_records` + local |
-| Otros costos | Supabase `maintenance_extra_costs` + local |
+| Mantenimiento | localStorage `byd-mantenimiento` (fuente oficial actual) |
+| Otros costos | localStorage `byd-otros-costos` (fuente oficial actual) |
 | Kilómetros | Odómetro actual − odómetro mínimo en recargas de gasolina |
 
 ---
@@ -66,13 +66,13 @@ Función: `calculateElectricCost().total`
 
 ### Gasto mantenimiento
 ```
-Σ costo_real de maintenance_records (o equivalente local)
+Σ costo_real de los mantenimientos en localStorage (`byd-mantenimiento`)
 ```
 Función: `calculateMaintenanceCost()`
 
 ### Otros costos
 ```
-Σ cost de maintenance_extra_costs (o equivalente local)
+Σ cost de los otros costos en localStorage (`byd-otros-costos`)
 ```
 Función: `calculateOtherCosts()`
 

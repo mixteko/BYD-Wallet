@@ -391,18 +391,39 @@ function sumGastoEnAnio(rows: GastoRow[], year: number): number {
 
 // ── Centro de Energía / electricidad ────────────────────────────────────────
 
+/** ¿Dos rangos de fechas ISO (YYYY-MM-DD) se traslapan realmente? Intersección estricta: permite contigüidad (inicio del nuevo == fin del anterior), rechaza traslapes y contenidos. */
+export function periodosSeTraslapan(
+  nuevoInicio: string,
+  nuevoFin: string,
+  periodoInicio: string,
+  periodoFin: string,
+): boolean {
+  return nuevoInicio < periodoFin && nuevoFin > periodoInicio;
+}
+
 export function isPeriodoElectricoValido(r: PeriodoElectricoRow): boolean {
-  const diffMs =
-    new Date(`${r.fecha_fin}T12:00:00`).getTime() -
-    new Date(`${r.fecha_inicio}T12:00:00`).getTime();
-  const diffDays = diffMs / 86400000;
+  // normalizeDate acepta YYYY-MM-DD y también variantes ISO con hora
+  // (p. ej. 2026-08-10T00:00:00), evitando Invalid Date.
+  const inicio = normalizeDate(r.fecha_inicio);
+  const fin = normalizeDate(r.fecha_fin);
+  if (!inicio || !fin) return false;
+  const diffDays = (fin.getTime() - inicio.getTime()) / 86400000;
   return diffDays >= 20 && diffDays <= 70;
 }
 
 export function getUltimoReciboElectrico(periodos: PeriodoElectricoRow[]): PeriodoElectricoRow | null {
   const validos = periodos.filter(isPeriodoElectricoValido);
-  if (validos.length > 0) return validos[0];
-  return periodos.length > 0 ? periodos[0] : null;
+  if (validos.length === 0) return null;
+  // Independiente del orden del array recibido: ordena una copia DESC por
+  // fecha_fin (desempate fecha_inicio DESC) y no muta el array original.
+  return [...validos].sort((a, b) => {
+    const fa = normalizeDate(a.fecha_fin)?.getTime() ?? 0;
+    const fb = normalizeDate(b.fecha_fin)?.getTime() ?? 0;
+    if (fa !== fb) return fb - fa;
+    const ia = normalizeDate(a.fecha_inicio)?.getTime() ?? 0;
+    const ib = normalizeDate(b.fecha_inicio)?.getTime() ?? 0;
+    return ib - ia;
+  })[0];
 }
 
 export function cargaEnPeriodoElectrico(c: ElectricChargeRow, p: PeriodoElectricoRow): boolean {
@@ -447,6 +468,24 @@ export function calculateElectricCostForPeriod(
     }, 0),
   );
   return roundMoney(casa + externo);
+}
+
+/** kWh eléctrico del BYD en un periodo CFE: casa (Centro de Energía) + recargas EV externas del rango. */
+export function calculateElectricKwhForPeriod(
+  periodo: PeriodoElectricoRow,
+  cargas: ElectricChargeRow[],
+): { casa: number; externo: number; total: number } {
+  const casaCargas = cargas.filter((c) => isCargaEvCasa(c));
+  const casa = getBydKwhForPeriod(periodo, casaCargas).value;
+  const externo = Math.round(
+    cargas.reduce((s, c) => {
+      if (!isCargaEvExterna(c)) return s;
+      if (!cargaEnPeriodoElectrico(c, periodo)) return s;
+      return s + (c.kwhCargados || 0);
+    }, 0) * 10,
+  ) / 10;
+  const total = Math.round((casa + externo) * 10) / 10;
+  return { casa, externo, total };
 }
 
 export function hasCentroEnergiaConfigurado(periodos: PeriodoElectricoRow[]): boolean {

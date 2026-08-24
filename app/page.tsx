@@ -16,6 +16,7 @@ import {
   calculateKmTraveled,
   calculateElectricCostAnnual,
   calculateElectricCostMonthly,
+  calculateElectricCostDaily,
   calculateAverageKwhRate,
   calculateTotalKwhByd,
   calculateEfficiencyAndCosts,
@@ -162,6 +163,16 @@ type FormModal = "gasolina" | "carga" | "mantenimiento" | "settings" | "recibo" 
 
 type HistoryPeriodFilter = "hoy" | "semana" | "mes" | "ano" | "todos";
 type HistoryCategoryFilter = "todos" | "gasolina" | "electricidad" | "mantenimiento" | "otros" | "cfe";
+
+// ── Selector de periodo de gasto (Dashboard) ────────────────────────────────
+type GastoPeriodoKey = "total" | "anual" | "mensual" | "semanal";
+
+const GASTO_PERIODO_LABEL: Record<GastoPeriodoKey, string> = {
+  total: "Todo el historial",
+  anual: "Año actual",
+  mensual: "Mes actual",
+  semanal: "Semana actual",
+};
 
 interface HistoryRow {
   id: string;
@@ -2971,9 +2982,9 @@ function EficienciaCostosPanel({
           />
           <KpiConAyuda
             icon="💰"
-            label="Total invertido en energía"
+            label="Total energía"
             value={sinDatosEnergia ? "Faltan registros para calcular" : formatCurrency(stats.totalEnergia)}
-            helpText="Gasolina + electricidad usada por el BYD."
+            helpText="Combustible + electricidad usada por el BYD."
           />
           <KpiConAyuda
             icon="🚗"
@@ -6139,6 +6150,97 @@ export default function Home() {
     [vehicleCostInput],
   );
 
+  // ── Selector de periodo de gasto (Dashboard) ──────────────────────────────
+  const [gastoPeriodo, setGastoPeriodo] = useState<GastoPeriodoKey>("anual");
+
+  const gastoDelPeriodo = useMemo(() => {
+    const ref = new Date();
+    switch (gastoPeriodo) {
+      case "total":
+        return totalInvertidoDashboard;
+      case "anual":
+        return gastoAnualIntegrado;
+      case "mensual": {
+        const m = buildMonthlyExpenseBreakdown12(
+          gasolinaList,
+          periodosElectricos,
+          cargasList,
+          dashboardMantenimientoRows,
+          dashboardOtrosRows,
+        ).find((x) => x.key === monthKeyLocal(ref));
+        return m ? Math.round((m.gasolina + m.electricidad + m.mantenimiento + m.otros) * 100) / 100 : 0;
+      }
+      case "semanal": {
+        const start = new Date(ref);
+        start.setDate(ref.getDate() - ((ref.getDay() + 6) % 7));
+        start.setHours(0, 0, 0, 0);
+        const inWeek = (f: string | null | undefined) => {
+          const d = normalizeDate(f ?? "");
+          return d ? isThisWeek(d, ref) : false;
+        };
+        const gas = gasolinaList.filter((e) => inWeek(e.fecha)).reduce((s, e) => s + e.costo, 0);
+        const mant = dashboardMantenimientoRows.filter((r) => inWeek(r.fecha)).reduce((s, r) => s + r.costo, 0);
+        const ot = dashboardOtrosRows.filter((r) => inWeek(r.fecha)).reduce((s, r) => s + r.costo, 0);
+        let elec = 0;
+        for (let i = 0; i < 7; i++) {
+          const d = new Date(start);
+          d.setDate(start.getDate() + i);
+          const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          elec += calculateElectricCostDaily(periodosElectricos, cargasList, iso);
+        }
+        return Math.round((gas + elec + mant + ot) * 100) / 100;
+      }
+    }
+  }, [
+    gastoPeriodo,
+    totalInvertidoDashboard,
+    gastoAnualIntegrado,
+    gasolinaList,
+    periodosElectricos,
+    cargasList,
+    dashboardMantenimientoRows,
+    dashboardOtrosRows,
+  ]);
+
+  const gastoCombustiblePeriodo = useMemo(() => {
+    const ref = new Date();
+    const enPeriodo = (f: string) => {
+      const d = normalizeDate(f);
+      if (!d) return false;
+      if (gastoPeriodo === "anual") return isThisYear(d, ref);
+      if (gastoPeriodo === "mensual") return isThisMonth(d, ref);
+      if (gastoPeriodo === "semanal") return isThisWeek(d, ref);
+      return true;
+    };
+    if (gastoPeriodo === "total") return gastoGasolinaTotal;
+    return Math.round(gasolinaList.filter((e) => enPeriodo(e.fecha)).reduce((s, e) => s + e.costo, 0) * 100) / 100;
+  }, [gastoPeriodo, gastoGasolinaTotal, gasolinaList]);
+
+  const gastoElectricoPeriodo = useMemo(() => {
+    const ref = new Date();
+    switch (gastoPeriodo) {
+      case "total":
+        return gastoElectricoResuelto.total;
+      case "anual":
+        return calculateElectricCostAnnual(periodosElectricos, cargasList);
+      case "mensual":
+        return calculateElectricCostMonthly(periodosElectricos, cargasList, monthKeyLocal(ref));
+      case "semanal": {
+        const start = new Date(ref);
+        start.setDate(ref.getDate() - ((ref.getDay() + 6) % 7));
+        start.setHours(0, 0, 0, 0);
+        let acc = 0;
+        for (let i = 0; i < 7; i++) {
+          const d = new Date(start);
+          d.setDate(start.getDate() + i);
+          const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+          acc += calculateElectricCostDaily(periodosElectricos, cargasList, iso);
+        }
+        return Math.round(acc * 100) / 100;
+      }
+    }
+  }, [gastoPeriodo, gastoElectricoResuelto, periodosElectricos, cargasList]);
+
   const costoPorKmIntegrado = useMemo(
     () => calculateCostPerKm(totalInvertidoDashboard, kmRecorridosDashboard),
     [totalInvertidoDashboard, kmRecorridosDashboard],
@@ -6464,12 +6566,32 @@ export default function Home() {
 
         {/* 6-chip global KPI row */}
         <section className="mb-2 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+          {/* Selector de periodo de gasto (sustituye al KPI fijo "Gasto anual") */}
+          <div className="relative col-span-2 flex min-h-[52px] flex-col justify-center rounded-xl border border-white/5 bg-white/[0.025] px-2.5 py-1.5">
+            <p className="mb-0.5 truncate pr-2 text-[9px] font-medium uppercase leading-none tracking-wider text-white/30">Gasto</p>
+            <div className="mb-1 grid grid-cols-4 gap-1">
+              {(["total", "anual", "mensual", "semanal"] as GastoPeriodoKey[]).map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setGastoPeriodo(k)}
+                  className={`rounded-md px-1 py-1.5 text-[10px] font-semibold uppercase leading-none transition-colors ${
+                    gastoPeriodo === k ? "bg-byd-500/30 text-byd-400" : "bg-white/[0.04] text-white/30 hover:text-white/60"
+                  }`}
+                >
+                  {k === "total" ? "Total" : k === "anual" ? "Año" : k === "mensual" ? "Mes" : "Sem"}
+                </button>
+              ))}
+            </div>
+            <p className="truncate text-[11px] font-bold leading-tight text-byd-400">{formatCurrency(gastoDelPeriodo)}</p>
+            <p className="mt-0.5 truncate text-[9px] leading-none text-white/25">{GASTO_PERIODO_LABEL[gastoPeriodo]}</p>
+          </div>
           <KpiChip
-            label="Gasto anual"
-            value={formatCurrency(gastoAnualIntegrado)}
-            sub="Gasolina + electricidad + mantenimiento + otros"
-            color="text-byd-400"
-            helpText="Total registrado este año: gasolina, electricidad, mantenimiento y otros."
+            label="Gasto de combustible"
+            value={formatCurrency(gastoCombustiblePeriodo)}
+            sub={GASTO_PERIODO_LABEL[gastoPeriodo]}
+            color="text-amber-400"
+            helpText="Gasto exclusivo de gasolina/combustible del periodo seleccionado."
           />
           <KpiChip
             label="Costo por km"
@@ -6499,20 +6621,18 @@ export default function Home() {
           />
           <KpiChip
             label="Gasto eléctrico"
-            value={formatCurrency(gastoElectricoResuelto.total)}
+            value={formatCurrency(gastoElectricoPeriodo)}
             sub={
-              gastoElectricoResuelto.casa > 0 && gastoElectricoResuelto.externo > 0
-                ? `CFE casa + ${formatCurrency(gastoElectricoResuelto.externo)} externas`
-                : gastoElectricoResuelto.casa > 0
-                  ? (tarifaKwhGlobal != null
-                    ? `Centro de Energía · ${formatTarifaKwh(Math.round(tarifaKwhGlobal * 100) / 100)}`
-                    : "Centro de Energía (casa)")
-                  : gastoElectricoResuelto.externo > 0
-                    ? "Recargas externas EV"
-                    : "Sin datos eléctricos"
+              gastoPeriodo === "total" && gastoElectricoResuelto.casa > 0
+                ? (gastoElectricoResuelto.externo > 0
+                    ? `CFE casa + ${formatCurrency(gastoElectricoResuelto.externo)} externas`
+                    : tarifaKwhGlobal != null
+                      ? `Centro de Energía · ${formatTarifaKwh(Math.round(tarifaKwhGlobal * 100) / 100)}`
+                      : "Centro de Energía (casa)")
+                : GASTO_PERIODO_LABEL[gastoPeriodo]
             }
             color="text-green-400/80"
-            helpText="Costo eléctrico total: CFE casa + recargas EV externas."
+            helpText="Costo eléctrico (CFE casa + recargas EV externas) del periodo seleccionado."
           />
         </section>
 

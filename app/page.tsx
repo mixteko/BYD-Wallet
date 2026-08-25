@@ -477,6 +477,24 @@ function isThisYear(d: Date, ref: Date): boolean {
 }
 
 // ── Supabase data fetching ───────────────────────────────────────────────────
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timeoutId = setTimeout(() => {
+        reject(new Error(`Timeout cargando ${label} después de ${Math.round(ms / 1000)} segundos`));
+      }, ms);
+    });
+
+    return await Promise.race([promise, timeout]);
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
 async function fetchRecargasFromSupabase(): Promise<RecargaRow[]> {
   console.log("[BYD Wallet] Consultando recargas desde Supabase...");
   const sb = getSupabaseClient();
@@ -6052,9 +6070,9 @@ export default function Home() {
         setLoading(true);
         setError(null);
         const [recargasData, configData, cargasElectricasData] = await Promise.all([
-          fetchRecargasFromSupabase(),
-          fetchConfigFromSupabase(),
-          fetchCargasElectricasFromSupabase(),
+          withTimeout(fetchRecargasFromSupabase(), 15000, "recargas"),
+          withTimeout(fetchConfigFromSupabase(), 15000, "configuración"),
+          withTimeout(fetchCargasElectricasFromSupabase(), 15000, "cargas eléctricas"),
         ]);
         setRecargas(recargasData);
         setConfig(configData);
@@ -6064,8 +6082,19 @@ export default function Home() {
         // Mantenimiento y otros costos se leen exclusivamente de localStorage:
         // las tablas maintenance_records / maintenance_extra_costs no existen
         // en Supabase (404), por lo que se eliminaron sus consultas.
-        const periodosData = await fetchPeriodosElectricosFromSupabase();
-        setPeriodosElectricos(periodosData);
+        // Los periodos se cargan con timeout propio: si fallan o hacen timeout,
+        // la app continúa con la lista vacía en lugar de quedarse bloqueada.
+        try {
+          const periodosData = await withTimeout(
+            fetchPeriodosElectricosFromSupabase(),
+            15000,
+            "períodos eléctricos"
+          );
+          setPeriodosElectricos(periodosData);
+        } catch (periodosError) {
+          console.error("[BYD Wallet] Error cargando períodos eléctricos:", periodosError);
+          setPeriodosElectricos([]);
+        }
 
         if (recargasData.length === 0) {
           console.warn("[BYD Wallet] No se encontraron recargas en Supabase");

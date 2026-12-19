@@ -7,6 +7,7 @@ import {
   LineChart, Line, CartesianGrid, Legend, PieChart, Pie, Cell,
 } from "recharts";
 import AuthGate from "@/components/AuthGate";
+import { SYNC_KEYS, isSyncKey, encolarSubida, sincronizarDescarga, avisarSync, errorSync } from "@/lib/sync";
 import { getSupabaseClient, type RecargaRow, type ConfiguracionRow, type PeriodoElectricoRow, type CargaElectricaRow } from "@/lib/supabase";
 import {
   normalizeDate,
@@ -364,13 +365,22 @@ function loadData<T>(key: string, fallback: T): T {
   }
 }
 
-function saveData<T>(key: string, data: T): void {
+// Guarda solo en este dispositivo (no sube nada a Supabase).
+function guardarLocal<T>(key: string, data: T): void {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(key, JSON.stringify(data));
   } catch (err) {
     console.warn("saveData: localStorage write failed for key:", key, err);
   }
+}
+
+// Mantenimiento, otros costos y tickets además se suben a Supabase en segundo plano.
+function saveData<T>(key: string, data: T): void {
+  if (typeof window === "undefined") return;
+  const antes = isSyncKey(key) ? loadData<unknown>(key, []) : null;
+  guardarLocal(key, data);
+  if (isSyncKey(key)) encolarSubida(key, antes, data);
 }
 
 // ── Sidecar de procedencia EV (localStorage) ─────────────────────────────────
@@ -2026,7 +2036,7 @@ function SettingsForm({
         <button
           type="button"
           onClick={() => {
-            if (confirm("¿Seguro que quieres borrar todos los datos?\n\nEsto eliminará:\n• Registros de gasolina\n• Mantenimiento\n• Tickets\n\nLa configuración del vehículo NO se borrará.")) {
+            if (confirm("¿Seguro que quieres borrar todos los datos?\n\nEsto eliminará:\n• Registros de gasolina locales\n• Mantenimiento\n• Tickets\n\nMantenimiento y tickets también se borran de Supabase, en todos tus dispositivos. No se puede deshacer.\n\nLa configuración del vehículo NO se borrará.")) {
               onReset?.();
             }
           }}
@@ -6073,6 +6083,8 @@ function BydWalletApp() {
   const [section, setSection] = useState<Section>("dashboard");
   const [formModal, setFormModal] = useState<FormModal>(null);
   const [kpiVersion, setKpiVersion] = useState(0);
+  // Se vuelve true cuando termina la primera sincronización con Supabase (con o sin éxito).
+  const [syncListo, setSyncListo] = useState(false);
   const [recargas, setRecargas] = useState<RecargaRow[]>([]);
   const [cargasElectricasDb, setCargasElectricasDb] = useState<CargaElectricaRow[]>([]);
   const [config, setConfig] = useState<ConfiguracionRow | null>(null);
@@ -6156,8 +6168,43 @@ function BydWalletApp() {
     loadData();
   }, [kpiVersion]);
 
-  // Seed the 15,000 km service record once if it doesn't already exist
+  // Sincronización inicial: importa a Supabase lo que solo existe en este dispositivo
+  // y trae lo que hay en la base (mantenimiento, otros costos y tickets).
   useEffect(() => {
+    let cancelado = false;
+    (async () => {
+      let importados = 0;
+      const fallos: string[] = [];
+      for (const key of SYNC_KEYS) {
+        try {
+          const resultado = await sincronizarDescarga(key, loadData<unknown>(key, []));
+          if (cancelado) return;
+          guardarLocal(key, resultado.lista);
+          importados += resultado.importados;
+        } catch (err) {
+          fallos.push(err instanceof Error ? err.message : "error desconocido");
+          console.error("[BYD Wallet] Error en la sincronización inicial:", key, err);
+        }
+      }
+      if (cancelado) return;
+      if (fallos.length) {
+        errorSync(`No se pudo sincronizar con Supabase (${fallos[0]}). Se usan los datos de este dispositivo.`);
+      } else {
+        errorSync(null);
+        if (importados > 0) avisarSync(`Se subieron ${importados} registro(s) de este dispositivo a Supabase.`);
+      }
+      setKpiVersion((v) => v + 1);
+      setSyncListo(true);
+    })();
+    return () => {
+      cancelado = true;
+    };
+  }, []);
+
+  // Seed the 15,000 km service record once if it doesn't already exist
+  // (espera a la sincronización para no pisar en la base una versión editada).
+  useEffect(() => {
+    if (!syncListo) return;
     const SEED_ID = "seed-mantenimiento-15000";
     const SEED_FECHA = "2026-04-01";
     let list = loadData<MantenimientoEntry[]>(KEYS.mantenimiento, []);
@@ -6193,9 +6240,10 @@ function BydWalletApp() {
       notas: "Primer mantenimiento registrado",
       checklist: seedChecklist,
     };
-    saveData(KEYS.mantenimiento, [seedEntry]);
+    // Se agrega a la lista existente (antes la reemplazaba y habría borrado otros servicios).
+    saveData(KEYS.mantenimiento, [...list, seedEntry]);
     setKpiVersion((v) => v + 1);
-  }, []);
+  }, [syncListo]);
 
   const today = new Date();
   const dateStr = today.toLocaleDateString("es-CL", {
@@ -7357,8 +7405,11 @@ function BydWalletApp() {
           }}
           onClose={() => setFormModal(null)}
           onReset={() => {
-            const keysToClear = [KEYS.gasolina, KEYS.cargas, KEYS.cargasProvenance, KEYS.mantenimiento, KEYS.tickets];
-            keysToClear.forEach((k) => localStorage.removeItem(k));
+            // Local: gasolina antigua, cargas y procedencia. Mantenimiento y tickets viven en
+            // Supabase: se vacían con saveData para que el borrado también llegue a la base.
+            [KEYS.gasolina, KEYS.cargas, KEYS.cargasProvenance].forEach((k) => localStorage.removeItem(k));
+            saveData(KEYS.mantenimiento, []);
+            saveData(KEYS.tickets, []);
             setFormModal(null);
             setKpiVersion((v) => v + 1);
           }}

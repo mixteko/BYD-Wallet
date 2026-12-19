@@ -1,7 +1,32 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { getSupabaseClient } from "@/lib/supabase";
+import { ESTADO_INICIAL, leerEstadoSync, limpiarAvisoSync, suscribirSync } from "@/lib/sync";
+
+// Aviso fijo: error al sincronizar con Supabase o registros importados.
+function AvisoSync() {
+  const sync = useSyncExternalStore(suscribirSync, leerEstadoSync, () => ESTADO_INICIAL);
+
+  useEffect(() => {
+    if (!sync.aviso) return;
+    const t = setTimeout(limpiarAvisoSync, 10000);
+    return () => clearTimeout(t);
+  }, [sync.aviso]);
+
+  if (!sync.error && !sync.aviso && sync.pendientes === 0) return null;
+  const esError = !!sync.error;
+  return (
+    <div
+      role="status"
+      className={`fixed left-3 right-3 top-3 z-50 mx-auto max-w-md rounded-lg border px-3 py-2 text-xs ${
+        esError ? "border-red-500/30 bg-red-950/90 text-red-200" : "border-emerald-500/30 bg-emerald-950/90 text-emerald-200"
+      }`}
+    >
+      {esError ? sync.error : sync.aviso ?? "Guardando en Supabase…"}
+    </div>
+  );
+}
 
 // Pantalla de acceso: la app solo se muestra con sesión iniciada en Supabase Auth.
 export default function AuthGate({ children }: { children: ReactNode }) {
@@ -52,6 +77,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     return (
       <>
         {children}
+        <AvisoSync />
         <button
           type="button"
           onClick={() => getSupabaseClient()?.auth.signOut()}

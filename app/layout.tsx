@@ -15,6 +15,19 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "BYD Wallet",
   description: "Control de gastos, recargas y rendimiento para BYD King",
+  applicationName: "BYD Wallet",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "BYD Wallet",
+  },
+  formatDetection: {
+    telephone: false,
+  },
+  icons: {
+    icon: "/byd-wallet-v2-192.png",
+    apple: "/byd-wallet-v2-192.png",
+  },
 };
 
 export default function RootLayout({

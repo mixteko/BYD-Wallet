@@ -6,6 +6,7 @@ import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, AreaChart, Area,
   LineChart, Line, CartesianGrid, Legend, PieChart, Pie, Cell,
 } from "recharts";
+import AuthGate from "@/components/AuthGate";
 import { getSupabaseClient, type RecargaRow, type ConfiguracionRow, type PeriodoElectricoRow, type CargaElectricaRow } from "@/lib/supabase";
 import {
   normalizeDate,
@@ -627,6 +628,38 @@ async function deleteCargaElectrica(id: number): Promise<{ error: string | null 
   }
 
   console.log("[BYD Wallet] Carga eléctrica eliminada (id:", id, ")");
+  return { error: null };
+}
+
+// ── Recargas (gasolina) — UPDATE y DELETE contra Supabase ────────────────────
+// Requieren las políticas de docs/migrations/011_recargas_rls_update_delete.sql.
+
+async function updateRecarga(
+  id: number,
+  row: Omit<RecargaRow, "id" | "created_at">
+): Promise<{ error: string | null }> {
+  const sb = getSupabaseClient();
+  if (!sb) return { error: "Cliente Supabase no disponible. Verifica .env.local" };
+  const { data, error } = await sb.from("recargas").update(row as never).eq("id", id).select("id");
+  if (error) {
+    const isRls = error.code === "42501" || error.message.toLowerCase().includes("row-level security");
+    console.error("[BYD Wallet] Error al actualizar recarga:", { id, message: error.message, code: error.code });
+    return { error: isRls ? "Supabase bloqueó la edición en recargas (RLS). Ejecuta docs/migrations/011_recargas_rls_update_delete.sql." : error.message };
+  }
+  if (!data || data.length === 0) return { error: `No se actualizó la recarga (id: ${id}).` };
+  return { error: null };
+}
+
+async function deleteRecarga(id: number): Promise<{ error: string | null }> {
+  const sb = getSupabaseClient();
+  if (!sb) return { error: "Cliente Supabase no disponible. Verifica .env.local" };
+  const { data, error } = await sb.from("recargas").delete().eq("id", id).select("id");
+  if (error) {
+    const isRls = error.code === "42501" || error.message.toLowerCase().includes("row-level security");
+    console.error("[BYD Wallet] Error al eliminar recarga:", { id, message: error.message, code: error.code });
+    return { error: isRls ? "Supabase bloqueó el borrado en recargas (RLS). Ejecuta docs/migrations/011_recargas_rls_update_delete.sql." : error.message };
+  }
+  if (!data || data.length === 0) return { error: `No se eliminó la recarga (id: ${id}).` };
   return { error: null };
 }
 
@@ -1350,7 +1383,12 @@ function GasolinaForm({
   const [costo, setCosto] = useState(initialData ? String(initialData.costo) : "");
   const [kilometraje, setKilometraje] = useState(initialData ? String(initialData.kilometraje) : "");
   const [concepto, setConcepto] = useState(initialData?.concepto || "");
-  const [fecha, setFecha] = useState(initialData?.fecha || new Date().toISOString().split("T")[0]);
+  // La lista guarda la fecha como dd/mm/aa; el campo de fecha necesita aaaa-mm-dd.
+  const [fecha, setFecha] = useState(() => {
+    const dmy = initialData?.fecha?.match(/^(\d{2})\/(\d{2})\/(\d{2})$/);
+    if (dmy) return `20${dmy[3]}-${dmy[2]}-${dmy[1]}`;
+    return initialData?.fecha || new Date().toISOString().split("T")[0];
+  });
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -6028,7 +6066,7 @@ function Sidebar({ section, onNavigate, odometroActual, batteryPct, vehiculo, on
   );
 }
 
-export default function Home() {
+function BydWalletApp() {
   const [section, setSection] = useState<Section>("dashboard");
   const [formModal, setFormModal] = useState<FormModal>(null);
   const [kpiVersion, setKpiVersion] = useState(0);
@@ -6521,17 +6559,26 @@ export default function Home() {
     }
   }, []);
 
-  const handleUpdateGasolina = useCallback(function (updated: GasolinaEntry) {
-    const list = loadData<GasolinaEntry[]>(KEYS.gasolina, []);
-    const newList = list.map((e) => (e.id === updated.id ? updated : e));
-    saveData(KEYS.gasolina, newList);
+  // Editar y eliminar escriben en Supabase (antes solo cambiaban localStorage).
+  // Devuelve null si salió bien, o el mensaje de error.
+  const handleUpdateGasolina = useCallback(async function (updated: GasolinaEntry): Promise<string | null> {
+    const dbId = Number(updated.id);
+    if (!Number.isFinite(dbId)) return "Id de recarga inválido";
+    const result = await updateRecarga(dbId, recargaEntryToDbRow(updated));
+    if (result.error) return result.error;
+    setRecargas(await fetchRecargasFromSupabase());
     setKpiVersion((v) => v + 1);
+    return null;
   }, []);
 
-  const handleDeleteGasolina = useCallback(function (id: string) {
-    const list = loadData<GasolinaEntry[]>(KEYS.gasolina, []);
-    saveData(KEYS.gasolina, list.filter((e) => e.id !== id));
+  const handleDeleteGasolina = useCallback(async function (id: string): Promise<string | null> {
+    const dbId = Number(id);
+    if (!Number.isFinite(dbId)) return "Id de recarga inválido";
+    const result = await deleteRecarga(dbId);
+    if (result.error) return result.error;
+    setRecargas(await fetchRecargasFromSupabase());
     setKpiVersion((v) => v + 1);
+    return null;
   }, []);
 
   const handleSaveMantenimiento = useCallback(function (entry: MantenimientoEntry) {
@@ -7436,9 +7483,15 @@ export default function Home() {
         {editingGasolina && (
           <GasolinaForm
             initialData={editingGasolina}
+            externalError={gasolinaSaveError}
             isEdit
-            onSave={(entry) => {
-              handleUpdateGasolina(entry);
+            onSave={async (entry) => {
+              const error = await handleUpdateGasolina(entry);
+              if (error) {
+                setGasolinaSaveError(error);
+                return;
+              }
+              setGasolinaSaveError(null);
               setEditingGasolina(null);
             }}
             onClose={() => setEditingGasolina(null)}
@@ -7451,13 +7504,26 @@ export default function Home() {
         isOpen={!!deletingGasolina}
         title="Eliminar recarga"
         message="¿Deseas eliminar esta recarga?"
-        onConfirm={() => {
+        onConfirm={async () => {
           if (!deletingGasolina) return;
-          handleDeleteGasolina(deletingGasolina.id);
+          const error = await handleDeleteGasolina(deletingGasolina.id);
+          if (error) {
+            setGasolinaSaveError(error);
+            return;
+          }
           setDeletingGasolina(null);
         }}
         onCancel={() => setDeletingGasolina(null)}
       />
     </div>
+  );
+}
+
+// La app solo se muestra con sesión iniciada (Supabase Auth).
+export default function Home() {
+  return (
+    <AuthGate>
+      <BydWalletApp />
+    </AuthGate>
   );
 }

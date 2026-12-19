@@ -224,18 +224,16 @@ export function normalizeMaintenanceRecord(
   };
 }
 
+/** Mismo servicio (fecha exacta, costo y km) guardado en local y en la base. */
 function maintenanceDedupeKey(record: NormalizedMaintenanceRecord): string {
-  return `${monthKeyFromIso(record.date)}|${record.cost}|${record.serviceKm ?? ""}`;
+  return `${record.date}|${record.cost}|${record.serviceKm ?? ""}`;
 }
 
+/** Solo descarta filas inválidas. La deduplicación de duplicados reales ya se hace por servicio. */
 function dedupeGastoRows(rows: GastoRow[]): GastoRow[] {
-  const seen = new Set<string>();
   const out: GastoRow[] = [];
   for (const r of rows) {
     if (!r.fecha || r.costo <= 0) continue;
-    const key = `${monthKeyFromIso(r.fecha)}|${roundMoney(r.costo)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
     out.push({ fecha: r.fecha, costo: roundMoney(r.costo) });
   }
   return out;

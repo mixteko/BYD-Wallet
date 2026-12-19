@@ -526,18 +526,47 @@ export function calculateElectricCost(
   };
 }
 
+/** Número de día (UTC) de una fecha local; evita errores por horario de verano. */
+function numeroDia(d: Date): number {
+  return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000);
+}
+
+/**
+ * Costo BYD (casa) de un recibo repartido por días: cada día del periodo [inicio, fin) recibe
+ * costo ÷ días. Devuelve la parte que cae en [desde, hasta) (días, hasta exclusivo).
+ * Si las fechas del periodo no sirven, todo el costo se asigna al día de fecha_fin.
+ */
+function costoCasaEnRango(
+  p: PeriodoElectricoRow,
+  casaCargas: ElectricChargeRow[],
+  desde: number,
+  hasta: number,
+): number {
+  const costo = costoBydFromPeriodo(p, casaCargas);
+  if (costo <= 0) return 0;
+  const inicio = normalizeDate(p.fecha_inicio);
+  const fin = normalizeDate(p.fecha_fin);
+  if (!fin) return 0;
+  const finDia = numeroDia(fin);
+  const inicioDia = inicio ? numeroDia(inicio) : finDia;
+  const dias = finDia - inicioDia;
+  if (dias <= 0) {
+    return finDia >= desde && finDia < hasta ? costo : 0;
+  }
+  const solape = Math.min(hasta, finDia) - Math.max(desde, inicioDia);
+  return solape > 0 ? (costo * solape) / dias : 0;
+}
+
 export function calculateElectricCostAnnual(
   periodos: PeriodoElectricoRow[],
   cargas: ElectricChargeRow[],
   year: number = new Date().getFullYear(),
 ): number {
   const casaCargas = cargas.filter((c) => isCargaEvCasa(c));
+  const desde = numeroDia(new Date(year, 0, 1));
+  const hasta = numeroDia(new Date(year + 1, 0, 1));
   const casa = roundMoney(
-    periodos.reduce((s, p) => {
-      const fin = normalizeDate(p.fecha_fin);
-      if (!fin || fin.getFullYear() !== year) return s;
-      return s + costoBydFromPeriodo(p, casaCargas);
-    }, 0),
+    periodos.reduce((s, p) => s + costoCasaEnRango(p, casaCargas, desde, hasta), 0),
   );
   const externo = roundMoney(
     cargas.reduce((s, c) => {
@@ -556,12 +585,11 @@ export function calculateElectricCostMonthly(
   monthKey: string,
 ): number {
   const casaCargas = cargas.filter((c) => isCargaEvCasa(c));
+  const [anioMes, numMes] = monthKey.split("-").map((n) => parseInt(n, 10));
+  const desde = numeroDia(new Date(anioMes, numMes - 1, 1));
+  const hasta = numeroDia(new Date(anioMes, numMes, 1));
   const casa = roundMoney(
-    periodos.reduce((s, p) => {
-      const key = monthKeyFromIso(p.fecha_fin);
-      if (key !== monthKey) return s;
-      return s + costoBydFromPeriodo(p, casaCargas);
-    }, 0),
+    periodos.reduce((s, p) => s + costoCasaEnRango(p, casaCargas, desde, hasta), 0),
   );
   const externo = roundMoney(
     cargas.reduce((s, c) => {
@@ -580,12 +608,13 @@ export function calculateElectricCostDaily(
   isoDate: string,
 ): number {
   const casaCargas = cargas.filter((c) => isCargaEvCasa(c));
-  const casa = roundMoney(
-    periodos.reduce((s, p) => {
-      if (p.fecha_fin !== isoDate) return s;
-      return s + costoBydFromPeriodo(p, casaCargas);
-    }, 0),
-  );
+  const dia = normalizeDate(isoDate);
+  const desde = dia ? numeroDia(dia) : 0;
+  const casa = dia
+    ? roundMoney(
+        periodos.reduce((s, p) => s + costoCasaEnRango(p, casaCargas, desde, desde + 1), 0),
+      )
+    : 0;
   const externo = roundMoney(
     cargas.reduce((s, c) => {
       if (!isCargaEvExterna(c)) return s;

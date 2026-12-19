@@ -5,19 +5,19 @@ import { getSupabaseClient } from "@/lib/supabase";
 
 // Pantalla de acceso: la app solo se muestra con sesión iniciada en Supabase Auth.
 export default function AuthGate({ children }: { children: ReactNode }) {
-  const [estado, setEstado] = useState<"cargando" | "sin_sesion" | "con_sesion">("cargando");
+  const [estado, setEstado] = useState<"cargando" | "sin_sesion" | "con_sesion">(
+    () => (getSupabaseClient() ? "cargando" : "sin_sesion"),
+  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(
+    () => (getSupabaseClient() ? null : "No hay conexión con Supabase. Revisa la configuración."),
+  );
   const [enviando, setEnviando] = useState(false);
 
   useEffect(() => {
     const sb = getSupabaseClient();
-    if (!sb) {
-      setError("No hay conexión con Supabase. Revisa la configuración.");
-      setEstado("sin_sesion");
-      return;
-    }
+    if (!sb) return;
     sb.auth.getSession().then(({ data }) => {
       setEstado(data.session ? "con_sesion" : "sin_sesion");
     });

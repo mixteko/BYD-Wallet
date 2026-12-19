@@ -8,7 +8,8 @@
     "build:autostart": "BYD_LOCAL_AUTOSTART=1 next build",
     "start": "next start --port 3001",
     "start:autostart": "BYD_LOCAL_AUTOSTART=1 next start --port 3001",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test": "node --import ./tests/register-ts.mjs --test tests/motor.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.108.2",

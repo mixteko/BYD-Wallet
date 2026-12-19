@@ -501,9 +501,7 @@ async function fetchRecargasFromSupabase(): Promise<RecargaRow[]> {
   const sb = getSupabaseClient();
   if (!sb) {
     console.warn("[BYD Wallet] Cliente Supabase no disponible (credenciales faltantes).");
-    console.log("[BYD Wallet] NEXT_PUBLIC_SUPABASE_URL:", process.env.NEXT_PUBLIC_SUPABASE_URL);
-    console.log("[BYD Wallet] NEXT_PUBLIC_SUPABASE_ANON_KEY:", process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ? "✓ definida" : "✗ faltante");
-    return [];
+    throw new Error("Cliente Supabase no disponible (credenciales faltantes en .env.local).");
   }
   const { data, error } = await sb
     .from("recargas")
@@ -511,15 +509,11 @@ async function fetchRecargasFromSupabase(): Promise<RecargaRow[]> {
     .order("fecha", { ascending: false });
 
   if (error) {
-    console.error("[BYD Wallet] Error al consultar recargas:", error);
-    return [];
+    console.error("[BYD Wallet] Error al consultar recargas:", error.message);
+    throw new Error(`No se pudieron leer las recargas: ${error.message}`);
   }
 
   console.log("[BYD Wallet] Recargas obtenidas:", data?.length ?? 0, "registros");
-  if (data && data.length > 0) {
-    console.log("[BYD Wallet] Primera recarga:", data[0]);
-    console.log("[BYD Wallet] Última recarga:", data[data.length - 1]);
-  }
   return data || [];
 }
 
@@ -528,7 +522,7 @@ async function fetchCargasElectricasFromSupabase(): Promise<CargaElectricaRow[]>
   const sb = getSupabaseClient();
   if (!sb) {
     console.warn("[BYD Wallet] Cliente Supabase no disponible para cargas_electricas.");
-    return [];
+    throw new Error("Cliente Supabase no disponible (credenciales faltantes en .env.local).");
   }
   const { data, error } = await sb
     .from("cargas_electricas")
@@ -536,8 +530,8 @@ async function fetchCargasElectricasFromSupabase(): Promise<CargaElectricaRow[]>
     .order("fecha", { ascending: false });
 
   if (error) {
-    console.error("[BYD Wallet] Error al consultar cargas_electricas:", error);
-    return [];
+    console.error("[BYD Wallet] Error al consultar cargas_electricas:", error.message);
+    throw new Error(`No se pudieron leer las cargas eléctricas: ${error.message}`);
   }
 
   console.log("[BYD Wallet] Cargas eléctricas obtenidas:", data?.length ?? 0, "registros");
@@ -733,6 +727,16 @@ function isoToDmy(iso: string): string {
   return `${day}/${month}/${year.slice(2)}`;
 }
 
+// Escapa texto de usuario antes de insertarlo en HTML generado (exportación a PDF).
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 // Mapea una GasolinaEntry del formulario a una fila real de la tabla `recargas`.
 // Usa los nombres de columna verificados contra los registros existentes en Supabase.
 function recargaEntryToDbRow(entry: GasolinaEntry): Omit<RecargaRow, "id" | "created_at"> {
@@ -800,19 +804,18 @@ function mapCargaElectricaToEntry(r: CargaElectricaRow): CargaEntry {
 async function fetchConfigFromSupabase(): Promise<ConfiguracionRow | null> {
   console.log("[BYD Wallet] Consultando configuracion desde Supabase...");
   const sb = getSupabaseClient();
-  if (!sb) return null;
+  if (!sb) throw new Error("Cliente Supabase no disponible (credenciales faltantes en .env.local).");
   const { data, error } = await sb
     .from("configuracion")
     .select("*")
     .limit(1);
 
   if (error) {
-    console.error("[BYD Wallet] Error al consultar configuracion:", error);
-    return null;
+    console.error("[BYD Wallet] Error al consultar configuracion:", error.message);
+    throw new Error(`No se pudo leer la configuración: ${error.message}`);
   }
 
   const config = (data && data[0]) || null;
-  console.log("[BYD Wallet] Configuración obtenida:", config);
   return config;
 }
 
@@ -4546,10 +4549,10 @@ function SeccionMantenimiento({
       const est = e.costoEstimado ?? e.costo;
       const real = e.costoReal ?? e.costo;
       return `<tr>
-        <td ${rowStyle}>${e.fecha}</td>
-        <td ${rowStyle}>${e.servicio}</td>
+        <td ${rowStyle}>${escapeHtml(e.fecha)}</td>
+        <td ${rowStyle}>${escapeHtml(e.servicio)}</td>
         <td ${rowStyle}>${e.km.toLocaleString()} km</td>
-        <td ${rowStyle}>${e.agencia ?? "—"}</td>
+        <td ${rowStyle}>${escapeHtml(e.agencia ?? "—")}</td>
         <td ${rowStyle}>$${est.toLocaleString("es-MX", { minimumFractionDigits: 2 })}</td>
         <td ${rowStyle}>$${real.toLocaleString("es-MX", { minimumFractionDigits: 2 })}</td>
         <td ${rowStyle} style="color:${real - est > 0 ? "#dc2626" : "#16a34a"}">
@@ -4559,11 +4562,11 @@ function SeccionMantenimiento({
     }).join("");
 
     const otrosRows = sortedOtros.map((e) => `<tr>
-      <td ${rowStyle}>${e.fecha}</td>
-      <td ${rowStyle}>${e.concepto}</td>
-      <td ${rowStyle}>${e.categoria}</td>
+      <td ${rowStyle}>${escapeHtml(e.fecha)}</td>
+      <td ${rowStyle}>${escapeHtml(e.concepto)}</td>
+      <td ${rowStyle}>${escapeHtml(e.categoria)}</td>
       <td ${rowStyle}>${e.odometro ? e.odometro.toLocaleString() + " km" : "—"}</td>
-      <td ${rowStyle}>${e.proveedor ?? "—"}</td>
+      <td ${rowStyle}>${escapeHtml(e.proveedor ?? "—")}</td>
       <td ${rowStyle}>$${e.costo.toLocaleString("es-MX", { minimumFractionDigits: 2 })}</td>
     </tr>`).join("");
 
@@ -6487,10 +6490,14 @@ function BydWalletApp() {
       });
     }
 
-    const refreshed = await fetchCargasElectricasFromSupabase();
-    setCargasElectricasDb(refreshed);
+    let avisoRefresco: string | null = null;
+    try {
+      setCargasElectricasDb(await fetchCargasElectricasFromSupabase());
+    } catch (err) {
+      avisoRefresco = `Se guardó, pero no se pudo actualizar la lista: ${err instanceof Error ? err.message : "error desconocido"}`;
+    }
     setCargaSaveError(null);
-    setCargaActionError(null);
+    setCargaActionError(avisoRefresco);
     setFormModal(null);
     setEditingCarga(null);
     setKpiVersion((v) => v + 1);
@@ -6522,11 +6529,15 @@ function BydWalletApp() {
     // Eliminar el sidecar de procedencia de la fila borrada.
     removeCargaProvenance(Number(entry.id));
 
-    const refreshed = await fetchCargasElectricasFromSupabase();
-    setCargasElectricasDb(refreshed);
+    let avisoRefresco: string | null = null;
+    try {
+      setCargasElectricasDb(await fetchCargasElectricasFromSupabase());
+    } catch (err) {
+      avisoRefresco = `Se eliminó, pero no se pudo actualizar la lista: ${err instanceof Error ? err.message : "error desconocido"}`;
+    }
     setDeletingCarga(null);
     setCargaDeleteError(null);
-    setCargaActionError(null);
+    setCargaActionError(avisoRefresco);
     setCargaEnDetalle((current) => (current?.id === entry.id ? null : current));
     setEditingCarga((current) => (current?.id === entry.id ? null : current));
     setKpiVersion((v) => v + 1);
@@ -6566,7 +6577,11 @@ function BydWalletApp() {
     if (!Number.isFinite(dbId)) return "Id de recarga inválido";
     const result = await updateRecarga(dbId, recargaEntryToDbRow(updated));
     if (result.error) return result.error;
-    setRecargas(await fetchRecargasFromSupabase());
+    try {
+      setRecargas(await fetchRecargasFromSupabase());
+    } catch (err) {
+      return `Se guardó, pero no se pudo actualizar la lista: ${err instanceof Error ? err.message : "error desconocido"}`;
+    }
     setKpiVersion((v) => v + 1);
     return null;
   }, []);
@@ -6576,7 +6591,11 @@ function BydWalletApp() {
     if (!Number.isFinite(dbId)) return "Id de recarga inválido";
     const result = await deleteRecarga(dbId);
     if (result.error) return result.error;
-    setRecargas(await fetchRecargasFromSupabase());
+    try {
+      setRecargas(await fetchRecargasFromSupabase());
+    } catch (err) {
+      return `Se eliminó, pero no se pudo actualizar la lista: ${err instanceof Error ? err.message : "error desconocido"}`;
+    }
     setKpiVersion((v) => v + 1);
     return null;
   }, []);
@@ -6658,8 +6677,8 @@ function BydWalletApp() {
           </p>
           <ul className="mb-4 space-y-1 text-left text-xs text-white/50">
             <li>• Las credenciales en .env.local sean correctas</li>
-            <li>• La tabla recargas tenga datos</li>
-            <li>• Las políticas RLS permitan SELECT para anon</li>
+            <li>• Tu sesión siga iniciada (cierra sesión y vuelve a entrar)</li>
+            <li>• Las políticas RLS permitan SELECT al rol authenticated (migración 012)</li>
           </ul>
           <p className="mb-4 rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-400 font-mono">{error}</p>
           <button
